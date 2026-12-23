@@ -8,6 +8,7 @@
   "copyright": "\u00a9 2026 EstebanForge",
   "license": "MIT OR Apache-2.0",
   "macos": {
+    "icon": "resources/icon-macos.icns",
     "signCommand": "scripts/sign-macos.sh %1",
     "infoPlist": {
       "NSCameraUsageDescription": "Capataz needs the camera for services that scan QR codes or make video calls.",

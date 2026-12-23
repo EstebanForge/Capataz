@@ -12,13 +12,14 @@ import (
 // #73766A sage-olive (borders, muted chrome)
 // #9E6752 terracotta copper (secondary accent, badges)
 // #FED7A5 warm champagne peach (primary accent, active highlights)
-// #DEDCDC warm light stone (sidebar service icon tile background)
+// #DEDCDC warm light stone
 // #B4182D deep crimson (notification badge background)
+// #8EB69B sage green (app icon and rail service icon tile background)
 const windowBgCSS = "#2d4354"
 
 var (
 	frameBorderColor = s.RGBA(115, 118, 106, 0.45)
-	tileBg           = s.Hex("#dedcdc")
+	tileBg           = s.Hex("#8eb69b")
 	tileBorder       = s.RGBA(254, 215, 165, 0.20)
 	tileHoverBorder  = s.Hex("#fed7a5")
 	tileTextColor    = s.Hex("#20212b")

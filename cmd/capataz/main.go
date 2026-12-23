@@ -359,6 +359,7 @@ func (a *spikeApp) iconButton(e *serviceEntry) {
 			ui.Box().Focusable().Role(ui.RoleButton).
 				Label(e.spec.Name).
 				Tooltip(e.spec.Name).
+				TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 10}).
 				Style(s.Dynamic(func() s.Attr {
 					if a.activeID.Get() == e.spec.ID {
 						return iconButtonActiveSt
@@ -454,6 +455,7 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 		ui.Box().Focusable().Role(ui.RoleButton).
 			Label("Menu").
 			Tooltip("Menu").
+			TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 10}).
 			Style(gearButtonSt).
 			PopoverMenuButton(func(m *ui.Menu) {
 				m.Style(menuPanelSt)

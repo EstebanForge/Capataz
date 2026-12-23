@@ -1,4 +1,4 @@
-package recipes
+package mods
 
 import (
 	"encoding/json"
@@ -13,12 +13,12 @@ import (
 
 var validNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
-// SecretInjection declares outbound headers populated by Go from recipe secrets.
+// SecretInjection declares outbound headers populated by Go from mod secrets.
 type SecretInjection struct {
 	Headers map[string]string `json:"headers"`
 }
 
-// Manifest describes a Capataz service recipe loaded from manifest.json.
+// Manifest describes a Capataz service mod loaded from manifest.json.
 type Manifest struct {
 	ID            string                     `json:"id"`
 	Name          string                     `json:"name"`
@@ -30,8 +30,8 @@ type Manifest struct {
 	InjectSecrets map[string]SecretInjection `json:"inject_secrets,omitempty"`
 }
 
-// Recipe is a validated recipe loaded from disk.
-type Recipe struct {
+// Mod is a validated mod loaded from disk.
+type Mod struct {
 	Manifest Manifest
 	Dir      string
 	Scripts  []string
@@ -40,20 +40,20 @@ type Recipe struct {
 	secrets  map[string]struct{}
 }
 
-// BaseDir returns the per-user recipes directory.
+// BaseDir returns the per-user mods directory.
 func BaseDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Capataz", "recipes"), nil
+	return filepath.Join(dir, "Capataz", "mods"), nil
 }
 
-// LoadForService loads the recipe for serviceID if its directory exists.
-// It returns (nil, nil) when no recipe is installed for that service.
-func LoadForService(serviceID string) (*Recipe, error) {
+// LoadForService loads the mod for serviceID if its directory exists.
+// It returns (nil, nil) when no mod is installed for that service.
+func LoadForService(serviceID string) (*Mod, error) {
 	if !validNameRe.MatchString(serviceID) {
-		return nil, fmt.Errorf("recipes: invalid service id %q", serviceID)
+		return nil, fmt.Errorf("mods: invalid service id %q", serviceID)
 	}
 	base, err := BaseDir()
 	if err != nil {
@@ -68,13 +68,13 @@ func LoadForService(serviceID string) (*Recipe, error) {
 		return nil, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("recipes: %s is not a directory", dir)
+		return nil, fmt.Errorf("mods: %s is not a directory", dir)
 	}
 	return LoadFromDir(dir)
 }
 
-// LoadFromDir reads and validates a recipe directory containing manifest.json.
-func LoadFromDir(dir string) (*Recipe, error) {
+// LoadFromDir reads and validates a mod directory containing manifest.json.
+func LoadFromDir(dir string) (*Mod, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
@@ -85,7 +85,7 @@ func LoadFromDir(dir string) (*Recipe, error) {
 	}
 	manifestPath, err := resolveInside(realDir, "manifest.json")
 	if err != nil {
-		return nil, fmt.Errorf("recipes: manifest.json: %w", err)
+		return nil, fmt.Errorf("mods: manifest.json: %w", err)
 	}
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -93,17 +93,17 @@ func LoadFromDir(dir string) (*Recipe, error) {
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("recipes: %s: %w", manifestPath, err)
+		return nil, fmt.Errorf("mods: %s: %w", manifestPath, err)
 	}
 	if !validNameRe.MatchString(m.ID) {
-		return nil, fmt.Errorf("recipes: invalid manifest id %q", m.ID)
+		return nil, fmt.Errorf("mods: invalid manifest id %q", m.ID)
 	}
 
 	allowed := make(map[string]struct{}, len(m.Hosts))
 	for i, raw := range m.Hosts {
 		h := strings.ToLower(strings.TrimSpace(raw))
 		if err := validateHost(h); err != nil {
-			return nil, fmt.Errorf("recipes: host %q: %w", raw, err)
+			return nil, fmt.Errorf("mods: host %q: %w", raw, err)
 		}
 		m.Hosts[i] = h
 		allowed[h] = struct{}{}
@@ -112,7 +112,7 @@ func LoadFromDir(dir string) (*Recipe, error) {
 	secrets := make(map[string]struct{}, len(m.Secrets))
 	for _, name := range m.Secrets {
 		if !validNameRe.MatchString(name) {
-			return nil, fmt.Errorf("recipes: invalid secret name %q", name)
+			return nil, fmt.Errorf("mods: invalid secret name %q", name)
 		}
 		secrets[name] = struct{}{}
 	}
@@ -121,7 +121,7 @@ func LoadFromDir(dir string) (*Recipe, error) {
 	for rawHost, inj := range m.InjectSecrets {
 		h := strings.ToLower(strings.TrimSpace(rawHost))
 		if _, ok := allowed[h]; !ok {
-			return nil, fmt.Errorf("recipes: inject_secrets host %q is not in hosts allowlist", rawHost)
+			return nil, fmt.Errorf("mods: inject_secrets host %q is not in hosts allowlist", rawHost)
 		}
 		normalizedInject[h] = inj
 	}
@@ -129,14 +129,14 @@ func LoadFromDir(dir string) (*Recipe, error) {
 
 	scripts, err := readAssets(realDir, m.Preload)
 	if err != nil {
-		return nil, fmt.Errorf("recipes: preload: %w", err)
+		return nil, fmt.Errorf("mods: preload: %w", err)
 	}
 	styles, err := readAssets(realDir, m.CSS)
 	if err != nil {
-		return nil, fmt.Errorf("recipes: css: %w", err)
+		return nil, fmt.Errorf("mods: css: %w", err)
 	}
 
-	return &Recipe{
+	return &Mod{
 		Manifest: m,
 		Dir:      realDir,
 		Scripts:  scripts,
@@ -146,8 +146,8 @@ func LoadFromDir(dir string) (*Recipe, error) {
 	}, nil
 }
 
-// HostAllowed reports whether host is in the recipe's exact allowlist.
-func (r *Recipe) HostAllowed(host string) bool {
+// HostAllowed reports whether host is in the mod's exact allowlist.
+func (r *Mod) HostAllowed(host string) bool {
 	if r == nil {
 		return false
 	}
@@ -155,8 +155,8 @@ func (r *Recipe) HostAllowed(host string) bool {
 	return ok
 }
 
-// SecretAllowed reports whether name is declared in the recipe manifest.
-func (r *Recipe) SecretAllowed(name string) bool {
+// SecretAllowed reports whether name is declared in the mod manifest.
+func (r *Mod) SecretAllowed(name string) bool {
 	if r == nil {
 		return false
 	}
@@ -196,7 +196,7 @@ func resolveInside(realDir, rel string) (string, error) {
 	}
 	clean := filepath.Clean(rel)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator)) {
-		return "", errors.New("path escapes recipe directory")
+		return "", errors.New("path escapes mod directory")
 	}
 	candidate := filepath.Join(realDir, clean)
 	resolved, err := filepath.EvalSymlinks(candidate)
@@ -205,7 +205,7 @@ func resolveInside(realDir, rel string) (string, error) {
 	}
 	prefix := realDir + string(os.PathSeparator)
 	if !strings.HasPrefix(resolved, prefix) {
-		return "", errors.New("symlink escapes recipe directory")
+		return "", errors.New("symlink escapes mod directory")
 	}
 	return resolved, nil
 }

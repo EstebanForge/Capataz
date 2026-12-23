@@ -1,4 +1,4 @@
-package recipes
+package mods
 
 import (
 	"context"
@@ -191,7 +191,7 @@ func TestDoHTTPHostAllowlistAndSecretInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := &Recipe{
+	r := &Mod{
 		Manifest: Manifest{
 			ID:      "asana-harvest",
 			Hosts:   []string{host},

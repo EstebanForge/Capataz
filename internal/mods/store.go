@@ -1,4 +1,4 @@
-package recipes
+package mods
 
 import (
 	"encoding/json"
@@ -13,7 +13,7 @@ import (
 
 const maxStoreBytes = 256 << 10
 
-// Store persists small per-recipe string maps as 0600 JSON files.
+// Store persists small per-mod string maps as 0600 JSON files.
 type Store struct {
 	mu      sync.Mutex
 	baseDir string
@@ -24,15 +24,15 @@ func NewStore(baseDir string) *Store {
 	return &Store{baseDir: baseDir}
 }
 
-func (s *Store) filePath(recipeID string) (string, error) {
-	if !validNameRe.MatchString(recipeID) {
-		return "", fmt.Errorf("recipes: invalid recipe id %q", recipeID)
+func (s *Store) filePath(modID string) (string, error) {
+	if !validNameRe.MatchString(modID) {
+		return "", fmt.Errorf("mods: invalid mod id %q", modID)
 	}
-	return filepath.Join(s.baseDir, recipeID+".json"), nil
+	return filepath.Join(s.baseDir, modID+".json"), nil
 }
 
-func (s *Store) readLocked(recipeID string) (map[string]string, error) {
-	path, err := s.filePath(recipeID)
+func (s *Store) readLocked(modID string) (map[string]string, error) {
+	path, err := s.filePath(modID)
 	if err != nil {
 		return nil, err
 	}
@@ -53,8 +53,8 @@ func (s *Store) readLocked(recipeID string) (map[string]string, error) {
 	return m, nil
 }
 
-func (s *Store) writeLocked(recipeID string, m map[string]string) error {
-	path, err := s.filePath(recipeID)
+func (s *Store) writeLocked(modID string, m map[string]string) error {
+	path, err := s.filePath(modID)
 	if err != nil {
 		return err
 	}
@@ -63,7 +63,7 @@ func (s *Store) writeLocked(recipeID string, m map[string]string) error {
 		return err
 	}
 	if len(data) > maxStoreBytes {
-		return fmt.Errorf("recipes: store exceeds %d bytes", maxStoreBytes)
+		return fmt.Errorf("mods: store exceeds %d bytes", maxStoreBytes)
 	}
 	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
 		return err
@@ -95,10 +95,10 @@ func (s *Store) writeLocked(recipeID string, m map[string]string) error {
 }
 
 // Get returns the value for key and whether it exists.
-func (s *Store) Get(recipeID, key string) (string, bool, error) {
+func (s *Store) Get(modID, key string) (string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.readLocked(recipeID)
+	m, err := s.readLocked(modID)
 	if err != nil {
 		return "", false, err
 	}
@@ -106,35 +106,35 @@ func (s *Store) Get(recipeID, key string) (string, bool, error) {
 	return v, ok, nil
 }
 
-// Set writes key=value for recipeID.
-func (s *Store) Set(recipeID, key, value string) error {
+// Set writes key=value for modID.
+func (s *Store) Set(modID, key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.readLocked(recipeID)
+	m, err := s.readLocked(modID)
 	if err != nil {
 		return err
 	}
 	m[key] = value
-	return s.writeLocked(recipeID, m)
+	return s.writeLocked(modID, m)
 }
 
-// Delete removes key for recipeID.
-func (s *Store) Delete(recipeID, key string) error {
+// Delete removes key for modID.
+func (s *Store) Delete(modID, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.readLocked(recipeID)
+	m, err := s.readLocked(modID)
 	if err != nil {
 		return err
 	}
 	delete(m, key)
-	return s.writeLocked(recipeID, m)
+	return s.writeLocked(modID, m)
 }
 
-// Keys returns the sorted key names stored for recipeID.
-func (s *Store) Keys(recipeID string) ([]string, error) {
+// Keys returns the sorted key names stored for modID.
+func (s *Store) Keys(modID string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, err := s.readLocked(recipeID)
+	m, err := s.readLocked(modID)
 	if err != nil {
 		return nil, err
 	}

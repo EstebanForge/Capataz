@@ -1,4 +1,4 @@
-package recipes
+package mods
 
 import (
 	"bytes"
@@ -20,7 +20,7 @@ const (
 	maxResponseBytes = 2 << 20
 )
 
-// HTTPRequest describes an outbound request from a recipe via Go.
+// HTTPRequest describes an outbound request from a mod via Go.
 type HTTPRequest struct {
 	Method  string            `json:"method"`
 	URL     string            `json:"url"`
@@ -28,23 +28,23 @@ type HTTPRequest struct {
 	Body    string            `json:"body,omitempty"`
 }
 
-// HTTPResponse is returned to the recipe after Go executes HTTPRequest.
+// HTTPResponse is returned to the mod after Go executes HTTPRequest.
 type HTTPResponse struct {
 	Status  int               `json:"status"`
 	Headers map[string]string `json:"headers"`
 	Body    string            `json:"body"`
 }
 
-// NotifyRequest describes a native notification raised by a recipe.
+// NotifyRequest describes a native notification raised by a mod.
 type NotifyRequest struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
 }
 
-// Bridge exposes recipe capabilities to MyGo pages bound via mygo.BindAs.
+// Bridge exposes mod capabilities to MyGo pages bound via mygo.BindAs.
 type Bridge struct {
 	mu      sync.RWMutex
-	pages   map[*mygo.Page]*Recipe
+	pages   map[*mygo.Page]*Mod
 	secrets *Store
 	storage *Store
 	client  *http.Client
@@ -52,10 +52,10 @@ type Bridge struct {
 	onNotif func(serviceID string, req NotifyRequest)
 }
 
-// NewBridge creates a recipe Bridge backed by secrets and storage stores.
+// NewBridge creates a mod Bridge backed by secrets and storage stores.
 func NewBridge(secrets, storage *Store, onBadge func(string, int), onNotif func(string, NotifyRequest)) *Bridge {
 	return &Bridge{
-		pages:   map[*mygo.Page]*Recipe{},
+		pages:   map[*mygo.Page]*Mod{},
 		secrets: secrets,
 		storage: storage,
 		onBadge: onBadge,
@@ -63,13 +63,13 @@ func NewBridge(secrets, storage *Store, onBadge func(string, int), onNotif func(
 	}
 }
 
-// RegisterPage associates a loaded webview page with its recipe.
-func (b *Bridge) RegisterPage(page *mygo.Page, recipe *Recipe) {
-	if page == nil || recipe == nil {
+// RegisterPage associates a loaded webview page with its mod.
+func (b *Bridge) RegisterPage(page *mygo.Page, mod *Mod) {
+	if page == nil || mod == nil {
 		return
 	}
 	b.mu.Lock()
-	b.pages[page] = recipe
+	b.pages[page] = mod
 	b.mu.Unlock()
 }
 
@@ -83,23 +83,23 @@ func (b *Bridge) UnregisterPage(page *mygo.Page) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) recipeFor(ctx context.Context) (*Recipe, error) {
+func (b *Bridge) modFor(ctx context.Context) (*Mod, error) {
 	page := mygo.CallerPage(ctx)
 	if page == nil {
-		return nil, errors.New("recipes: caller page unavailable")
+		return nil, errors.New("mods: caller page unavailable")
 	}
 	b.mu.RLock()
 	r := b.pages[page]
 	b.mu.RUnlock()
 	if r == nil {
-		return nil, errors.New("recipes: no recipe registered for this page")
+		return nil, errors.New("mods: no mod registered for this page")
 	}
 	return r, nil
 }
 
 // HTTP performs an allowlisted HTTPS request and injects manifest secrets in Go.
 func (b *Bridge) HTTP(ctx context.Context, req HTTPRequest) (HTTPResponse, error) {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return HTTPResponse{}, err
 	}
@@ -107,20 +107,20 @@ func (b *Bridge) HTTP(ctx context.Context, req HTTPRequest) (HTTPResponse, error
 }
 
 // DoHTTP executes an allowlisted HTTPS request on behalf of r.
-func (b *Bridge) DoHTTP(ctx context.Context, r *Recipe, req HTTPRequest) (HTTPResponse, error) {
+func (b *Bridge) DoHTTP(ctx context.Context, r *Mod, req HTTPRequest) (HTTPResponse, error) {
 	if r == nil {
-		return HTTPResponse{}, errors.New("recipes: nil recipe")
+		return HTTPResponse{}, errors.New("mods: nil mod")
 	}
 	parsed, err := url.Parse(strings.TrimSpace(req.URL))
 	if err != nil {
-		return HTTPResponse{}, fmt.Errorf("recipes: invalid url: %w", err)
+		return HTTPResponse{}, fmt.Errorf("mods: invalid url: %w", err)
 	}
 	if parsed.Scheme != "https" {
-		return HTTPResponse{}, errors.New("recipes: only https urls are allowed")
+		return HTTPResponse{}, errors.New("mods: only https urls are allowed")
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if !r.HostAllowed(host) {
-		return HTTPResponse{}, fmt.Errorf("recipes: host %q is not allowlisted", host)
+		return HTTPResponse{}, fmt.Errorf("mods: host %q is not allowlisted", host)
 	}
 
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
@@ -130,7 +130,7 @@ func (b *Bridge) DoHTTP(ctx context.Context, r *Recipe, req HTTPRequest) (HTTPRe
 	switch method {
 	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
 	default:
-		return HTTPResponse{}, fmt.Errorf("recipes: unsupported method %q", method)
+		return HTTPResponse{}, fmt.Errorf("mods: unsupported method %q", method)
 	}
 
 	var bodyReader io.Reader
@@ -185,7 +185,7 @@ func (b *Bridge) DoHTTP(ctx context.Context, r *Recipe, req HTTPRequest) (HTTPRe
 		return HTTPResponse{}, err
 	}
 	if len(data) > maxResponseBytes {
-		return HTTPResponse{}, fmt.Errorf("recipes: response exceeds %d bytes", maxResponseBytes)
+		return HTTPResponse{}, fmt.Errorf("mods: response exceeds %d bytes", maxResponseBytes)
 	}
 
 	headers := make(map[string]string, len(resp.Header))
@@ -201,7 +201,7 @@ func (b *Bridge) DoHTTP(ctx context.Context, r *Recipe, req HTTPRequest) (HTTPRe
 	}, nil
 }
 
-func (b *Bridge) httpClient(r *Recipe) *http.Client {
+func (b *Bridge) httpClient(r *Mod) *http.Client {
 	base := b.client
 	if base == nil {
 		base = &http.Client{Timeout: httpTimeout}
@@ -209,17 +209,17 @@ func (b *Bridge) httpClient(r *Recipe) *http.Client {
 	c := *base
 	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
-			return errors.New("recipes: too many redirects")
+			return errors.New("mods: too many redirects")
 		}
 		if next.URL.Scheme != "https" || !r.HostAllowed(next.URL.Hostname()) {
-			return fmt.Errorf("recipes: redirect to disallowed host %q", next.URL.Hostname())
+			return fmt.Errorf("mods: redirect to disallowed host %q", next.URL.Hostname())
 		}
 		return nil
 	}
 	return &c
 }
 
-func (b *Bridge) expandSecrets(r *Recipe, tmpl string) (string, error) {
+func (b *Bridge) expandSecrets(r *Mod, tmpl string) (string, error) {
 	out := tmpl
 	for name := range r.secrets {
 		placeholder := "{{" + name + "}}"
@@ -231,65 +231,65 @@ func (b *Bridge) expandSecrets(r *Recipe, tmpl string) (string, error) {
 			return "", err
 		}
 		if !ok || val == "" {
-			return "", fmt.Errorf("recipes: secret %q is not configured", name)
+			return "", fmt.Errorf("mods: secret %q is not configured", name)
 		}
 		out = strings.ReplaceAll(out, placeholder, val)
 	}
 	if strings.Contains(out, "{{") {
-		return "", errors.New("recipes: unresolved secret placeholder")
+		return "", errors.New("mods: unresolved secret placeholder")
 	}
 	return out, nil
 }
 
-// SecretNames returns configured secret names for the caller recipe, never values.
+// SecretNames returns configured secret names for the caller mod, never values.
 func (b *Bridge) SecretNames(ctx context.Context) ([]string, error) {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return b.secrets.Keys(r.Manifest.ID)
 }
 
-// HasSecret reports whether a declared secret is configured for the caller recipe.
+// HasSecret reports whether a declared secret is configured for the caller mod.
 func (b *Bridge) HasSecret(ctx context.Context, name string) (bool, error) {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return false, err
 	}
 	if !r.SecretAllowed(name) {
-		return false, fmt.Errorf("recipes: secret %q is not declared in manifest", name)
+		return false, fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	v, ok, err := b.secrets.Get(r.Manifest.ID, name)
 	return ok && v != "", err
 }
 
-// SetSecret writes a declared secret value into Go storage for the caller recipe.
+// SetSecret writes a declared secret value into Go storage for the caller mod.
 func (b *Bridge) SetSecret(ctx context.Context, name, value string) error {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return err
 	}
 	if !r.SecretAllowed(name) {
-		return fmt.Errorf("recipes: secret %q is not declared in manifest", name)
+		return fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	return b.secrets.Set(r.Manifest.ID, name, value)
 }
 
-// DeleteSecret removes a declared secret value for the caller recipe.
+// DeleteSecret removes a declared secret value for the caller mod.
 func (b *Bridge) DeleteSecret(ctx context.Context, name string) error {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return err
 	}
 	if !r.SecretAllowed(name) {
-		return fmt.Errorf("recipes: secret %q is not declared in manifest", name)
+		return fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	return b.secrets.Delete(r.Manifest.ID, name)
 }
 
 // StorageGet returns the stored string value for key, or empty string if missing.
 func (b *Bridge) StorageGet(ctx context.Context, key string) (string, error) {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -297,27 +297,27 @@ func (b *Bridge) StorageGet(ctx context.Context, key string) (string, error) {
 	return v, err
 }
 
-// StorageSet writes key=value into per-recipe storage.
+// StorageSet writes key=value into per-mod storage.
 func (b *Bridge) StorageSet(ctx context.Context, key, value string) error {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return err
 	}
 	return b.storage.Set(r.Manifest.ID, key, value)
 }
 
-// StorageDelete removes key from per-recipe storage.
+// StorageDelete removes key from per-mod storage.
 func (b *Bridge) StorageDelete(ctx context.Context, key string) error {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return err
 	}
 	return b.storage.Delete(r.Manifest.ID, key)
 }
 
-// StorageKeys returns all sorted keys in per-recipe storage.
+// StorageKeys returns all sorted keys in per-mod storage.
 func (b *Bridge) StorageKeys(ctx context.Context) ([]string, error) {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +326,7 @@ func (b *Bridge) StorageKeys(ctx context.Context) ([]string, error) {
 
 // SetBadge updates the caller service's unread badge count.
 func (b *Bridge) SetBadge(ctx context.Context, count int) error {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return err
 	}
@@ -339,9 +339,9 @@ func (b *Bridge) SetBadge(ctx context.Context, count int) error {
 	return nil
 }
 
-// Notify displays a native desktop notification on behalf of the caller recipe.
+// Notify displays a native desktop notification on behalf of the caller mod.
 func (b *Bridge) Notify(ctx context.Context, req NotifyRequest) error {
-	r, err := b.recipeFor(ctx)
+	r, err := b.modFor(ctx)
 	if err != nil {
 		return err
 	}

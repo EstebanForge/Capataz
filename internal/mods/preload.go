@@ -1,4 +1,4 @@
-package recipes
+package mods
 
 import (
 	"encoding/json"
@@ -7,7 +7,7 @@ import (
 
 // BuildPreloadScript wraps manifest CSS and userscripts in an isolated closure
 // receiving the capataz bridge. The bridge is never attached to window.
-func (r *Recipe) BuildPreloadScript() string {
+func (r *Mod) BuildPreloadScript() string {
 	if r == nil || (len(r.Scripts) == 0 && len(r.Styles) == 0) {
 		return ""
 	}
@@ -22,7 +22,7 @@ func (r *Recipe) BuildPreloadScript() string {
 	b.WriteString("    if (!css) return;\n")
 	b.WriteString("    const mount = () => {\n")
 	b.WriteString("      const style = document.createElement('style');\n")
-	b.WriteString("      style.setAttribute('data-capataz-recipe', ")
+	b.WriteString("      style.setAttribute('data-capataz-mod', ")
 	b.Write(idJSON)
 	b.WriteString(");\n")
 	b.WriteString("      style.textContent = css;\n")

@@ -17,7 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/EstebanForge/Capataz/internal/icons"
-	"github.com/EstebanForge/Capataz/internal/recipes"
+	"github.com/EstebanForge/Capataz/internal/mods"
 	"github.com/EstebanForge/Capataz/internal/services"
 )
 
@@ -39,7 +39,7 @@ type spikeApp struct {
 	win         *mygo.Window
 	settingsWin *mygo.Window
 	tray        *mygo.Tray
-	bridge      *recipes.Bridge
+	bridge      *mods.Bridge
 	entries     []*serviceEntry
 	loaded      *ui.Signal[[]*serviceEntry]
 	activeID    *ui.Signal[string]
@@ -110,14 +110,14 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		DevTools:             mygo.DevToolsEnabled,
 		BackgroundThrottling: mygo.ThrottlingOn,
 	}
-	recipe, recipeErr := recipes.LoadForService(e.spec.ID)
-	if recipeErr != nil {
-		log.Printf("service=%s event=recipe_error err=%v", e.spec.ID, recipeErr)
-		a.status.Set(fmt.Sprintf("%s recipe error: %v", e.spec.Name, recipeErr))
+	mod, modErr := mods.LoadForService(e.spec.ID)
+	if modErr != nil {
+		log.Printf("service=%s event=mod_error err=%v", e.spec.ID, modErr)
+		a.status.Set(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
 	}
-	if recipe != nil {
+	if mod != nil {
 		if origin := serviceOrigin(url); origin != "" {
-			pageOpts.PreloadScript = recipe.BuildPreloadScript()
+			pageOpts.PreloadScript = mod.BuildPreloadScript()
 			pageOpts.TrustedOrigins = []string{origin}
 		}
 	}
@@ -134,9 +134,9 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 	}
 
 	page := view.Page()
-	if recipe != nil && a.bridge != nil {
-		a.bridge.RegisterPage(page, recipe)
-		log.Printf("service=%s event=recipe_loaded id=%s version=%s", e.spec.ID, recipe.Manifest.ID, recipe.Manifest.Version)
+	if mod != nil && a.bridge != nil {
+		a.bridge.RegisterPage(page, mod)
+		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
 	}
 	a.wirePage(e, page)
 
@@ -648,9 +648,9 @@ func main() {
 	mygo.Theme.SetSource(mygo.ThemeDark)
 	app := newSpikeApp(specs, appCfg)
 	if cfgDir, err := os.UserConfigDir(); err == nil {
-		app.bridge = recipes.NewBridge(
-			recipes.NewStore(filepath.Join(cfgDir, "Capataz", "secrets")),
-			recipes.NewStore(filepath.Join(cfgDir, "Capataz", "storage")),
+		app.bridge = mods.NewBridge(
+			mods.NewStore(filepath.Join(cfgDir, "Capataz", "secrets")),
+			mods.NewStore(filepath.Join(cfgDir, "Capataz", "storage")),
 			func(serviceID string, count int) {
 				mygo.RunOnMain(func() {
 					if e := app.byID[serviceID]; e != nil {
@@ -659,7 +659,7 @@ func main() {
 					}
 				})
 			},
-			func(serviceID string, req recipes.NotifyRequest) {
+			func(serviceID string, req mods.NotifyRequest) {
 				if req.Title == "" && req.Body == "" {
 					return
 				}
@@ -676,7 +676,7 @@ func main() {
 		)
 		mygo.BindAs("capataz", app.bridge)
 	} else {
-		log.Printf("recipe bridge disabled: %v", err)
+		log.Printf("mod bridge disabled: %v", err)
 	}
 	if cfgErr != nil {
 		app.status.Set("Config error: " + cfgErr.Error())

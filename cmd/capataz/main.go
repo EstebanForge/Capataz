@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -45,21 +44,6 @@ type spikeApp struct {
 	mu          sync.Mutex
 	byID        map[string]*serviceEntry
 }
-
-var (
-	fillStyle          = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))
-	sidebarSt          = s.Of(s.Width(68), s.Shrink(0), s.Padding(10, 8), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border))
-	iconButtonSt       = s.Of(s.Width(48), s.Height(48), s.Position(s.Relative), s.Radius(12), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.Border)))
-	iconButtonActiveSt = s.Of(iconButtonSt, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
-	smallBadgeSt       = s.Of(s.Position(s.Absolute), s.Top(2), s.Right(2), s.Padding(1, 4), s.Radius(8), s.Background(s.RGB(220, 38, 38)))
-	smallBadgeTextSt   = s.Of(s.TextColor(s.RGB(255, 255, 255)), s.FontSize(10), s.FontWeight(s.Bold))
-	toolbarSt          = s.Of(s.Padding(8, 12), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
-	contentSt          = s.Of(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
-	webviewSt          = s.Of(s.Grow(1), s.MinWidth(0))
-	mutedSt            = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
-	metaSt             = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(11))
-	statusBarSt        = s.Of(s.Padding(4, 12), s.Gap(12), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
-)
 
 func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
 	entries := make([]*serviceEntry, 0, len(specs))
@@ -314,27 +298,35 @@ func (a *spikeApp) loadIcon(e *serviceEntry) {
 }
 
 func (a *spikeApp) iconButton(e *serviceEntry) {
-	ui.Box().Focusable().Role(ui.RoleButton).
-		Tooltip(e.spec.Name).
-		Style(s.Dynamic(func() s.Attr {
-			if a.activeID.Get() == e.spec.ID {
-				return iconButtonActiveSt
-			}
-			return iconButtonSt
-		})).
-		OnClick(func() { a.selectService(e) }).
-		Children(func() {
-			ui.Show(func() bool { return e.icon.Get() != nil }, func() {
-				ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(28), s.Height(28))
-			}, func() {
-				ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
-			})
+	ui.Row().Style(railSlotSt).Children(func() {
+		ui.Show(func() bool { return a.activeID.Get() == e.spec.ID }, func() {
+			ui.Box().Style(activeBarSt)
+		})
+		ui.Box().Style(iconWrapSt).Children(func() {
+			ui.Box().Focusable().Role(ui.RoleButton).
+				Label(e.spec.Name).
+				Tooltip(e.spec.Name).
+				Style(s.Dynamic(func() s.Attr {
+					if a.activeID.Get() == e.spec.ID {
+						return iconButtonActiveSt
+					}
+					return iconButtonSt
+				})).
+				OnClick(func() { a.selectService(e) }).
+				Children(func() {
+					ui.Show(func() bool { return e.icon.Get() != nil }, func() {
+						ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(28), s.Height(28))
+					}, func() {
+						ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
+					})
+				})
 			ui.Show(func() bool { return e.unread.Get() > 0 }, func() {
 				ui.Row().Style(smallBadgeSt).Children(func() {
 					ui.Textf("%d", e.unread).Style(smallBadgeTextSt)
 				})
 			})
 		})
+	})
 }
 
 func (a *spikeApp) openSettings() {
@@ -344,28 +336,34 @@ func (a *spikeApp) openSettings() {
 		return
 	}
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:   "Settings",
-		Width:   560,
-		Height:  360,
-		Content: ui.View(a.settingsView),
+		Title:           "Settings",
+		Width:           560,
+		Height:          360,
+		BackgroundColor: windowBgCSS,
+		Content:         ui.View(a.settingsView),
 	})
 	a.settingsWin = win
 	win.OnClosed(func() { a.settingsWin = nil })
 }
 
 func (a *spikeApp) settingsView() {
+	ui.Current().SetTheme(capatazTheme())
 	servicesPath, _ := services.ConfigPath()
 	appPath, _ := services.AppConfigPath()
-	ui.Column().Style(s.Padding(16, 24), s.Gap(10), s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+	ui.Column().Style(settingsRootSt).Children(func() {
 		ui.Text("Settings").Style(s.FontSize(20), s.FontWeight(s.Bold))
 		ui.Text("Version " + mygo.App.Version()).Style(mutedSt)
-		ui.Text("Service config").Style(s.FontWeight(s.Bold))
-		ui.Text(servicesPath).Style(metaSt)
-		ui.Text("App config").Style(s.FontWeight(s.Bold))
-		ui.Text(appPath).Style(metaSt)
+		ui.Column().Style(settingsCardSt).Children(func() {
+			ui.Text("Service config").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+			ui.Text(servicesPath).Style(metaSt)
+		})
+		ui.Column().Style(settingsCardSt).Children(func() {
+			ui.Text("App config").Style(s.FontSize(13), s.FontWeight(s.Semibold))
+			ui.Text(appPath).Style(metaSt)
+		})
 		ui.Spacer()
 		ui.Row().Style(s.Justify(s.End)).Children(func() {
-			ui.Button("Close").OnClick(func() {
+			ui.Button("Close").Style(toolBtnSt).OnClick(func() {
 				if a.settingsWin != nil {
 					a.settingsWin.Close()
 				}
@@ -392,92 +390,140 @@ func (a *spikeApp) sidebar() {
 		}
 		ui.Spacer()
 		ui.Box().Focusable().Role(ui.RoleButton).
+			Label("Menu").
 			Tooltip("Menu").
-			Style(iconButtonSt).
+			Style(gearButtonSt).
 			PopoverMenuButton(func(m *ui.Menu) {
+				m.Style(menuPanelSt)
 				m.Item("Settings").OnClick(func() { a.openSettings() })
 				m.Item("Check for Updates…").OnClick(updater.CheckForUpdates)
 				m.Separator()
 				m.Item("About Capataz").OnClick(func() { a.openAbout() })
 			}).
 			Children(func() {
-				ui.Text("⚙").Style(s.FontSize(20))
+				ui.Icon(gearSVG).Style(s.Width(20), s.Height(20))
 			})
 	})
 }
 
 func (a *spikeApp) view() {
+	ui.Current().SetTheme(capatazTheme())
 	ui.Row().Style(fillStyle).Children(func() {
 		a.sidebar()
 
-		ui.Column().Style(contentSt).Children(func() {
-			ui.Row().Style(toolbarSt).Children(func() {
-				ui.Button("‹").Label("Back").
-					Disabled(func() bool { return !a.canNav((*mygo.Page).CanGoBack)() }).
-					OnClick(a.doActive((*mygo.Page).GoBack))
-				ui.Button("›").Label("Forward").
-					Disabled(func() bool { return !a.canNav((*mygo.Page).CanGoForward)() }).
-					OnClick(a.doActive((*mygo.Page).GoForward))
-				ui.Button("Reload").OnClick(a.doActive((*mygo.Page).Reload))
-				ui.Button(func() string {
-					e := a.active()
-					if e != nil && e.muted.Get() {
-						return "Unmute"
-					}
-					return "Mute"
-				}).OnClick(a.toggleMute)
-				ui.Button(func() string {
-					e := a.active()
-					if e != nil && e.suspended.Get() {
-						return "Resume"
-					}
-					return "Suspend"
-				}).OnClick(a.toggleSuspend)
-				ui.Button("DevTools").OnClick(a.doActive((*mygo.Page).ToggleDevTools))
-				ui.Button("Open URL").OnClick(func() {
-					e := ui.Untrack(a.active)
-					if e == nil {
-						return
-					}
-					target := e.url.Peek()
-					if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
-						if err := mygo.Shell.OpenExternal(target); err != nil {
-							a.status.Set("Open external failed: " + err.Error())
+		ui.Column().Style(contentShellSt).Children(func() {
+			ui.Column().Style(contentSt).Children(func() {
+				ui.Row().Style(toolbarSt).Children(func() {
+					ui.ButtonBase().Label("Back").Tooltip("Back").
+						Style(toolIconBtnSt).
+						Disabled(func() bool { return !a.canNav((*mygo.Page).CanGoBack)() }).
+						OnClick(a.doActive((*mygo.Page).GoBack)).
+						Children(func() {
+							ui.Icon(backSVG).Style(s.Width(14), s.Height(14))
+						})
+					ui.ButtonBase().Label("Forward").Tooltip("Forward").
+						Style(toolIconBtnSt).
+						Disabled(func() bool { return !a.canNav((*mygo.Page).CanGoForward)() }).
+						OnClick(a.doActive((*mygo.Page).GoForward)).
+						Children(func() {
+							ui.Icon(forwardSVG).Style(s.Width(14), s.Height(14))
+						})
+					ui.ButtonBase().Label("Reload").Tooltip("Reload").
+						Style(toolIconBtnSt).
+						OnClick(a.doActive((*mygo.Page).Reload)).
+						Children(func() {
+							ui.Icon(reloadSVG).Style(s.Width(14), s.Height(14))
+						})
+					ui.ButtonBase().Style(toolBtnSt).OnClick(a.toggleMute).Children(func() {
+						ui.Icon(func() *ui.SVG {
+							e := a.active()
+							if e != nil && e.muted.Get() {
+								return unmuteSVG
+							}
+							return muteSVG
+						}).Style(s.Width(14), s.Height(14))
+						ui.Text(func() string {
+							e := a.active()
+							if e != nil && e.muted.Get() {
+								return "Unmute"
+							}
+							return "Mute"
+						})
+					})
+					ui.ButtonBase().Style(toolBtnSt).OnClick(a.toggleSuspend).Children(func() {
+						ui.Icon(func() *ui.SVG {
+							e := a.active()
+							if e != nil && e.suspended.Get() {
+								return playSVG
+							}
+							return pauseSVG
+						}).Style(s.Width(14), s.Height(14))
+						ui.Text(func() string {
+							e := a.active()
+							if e != nil && e.suspended.Get() {
+								return "Resume"
+							}
+							return "Suspend"
+						})
+					})
+					ui.ButtonBase().Style(toolBtnSt).OnClick(a.doActive((*mygo.Page).ToggleDevTools)).Children(func() {
+						ui.Icon(devToolsSVG).Style(s.Width(14), s.Height(14))
+						ui.Text("DevTools")
+					})
+					ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+						e := ui.Untrack(a.active)
+						if e == nil {
+							return
 						}
-					}
-				})
-				ui.Spacer()
-				ui.Text(func() string {
-					e := a.active()
-					if e == nil {
-						return ""
-					}
-					return e.spec.Name
-				}).Style(mutedSt)
-			})
-
-			ui.Column().Style(webviewSt).Children(func() {
-				ui.For(a.loaded, func(e *serviceEntry) string { return e.spec.ID }, func(e *serviceEntry) {
-					ui.WebView(e.view).Style(webviewSt).Hidden(func() bool {
-						return a.activeID.Get() != e.spec.ID
+						target := e.url.Peek()
+						if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
+							if err := mygo.Shell.OpenExternal(target); err != nil {
+								a.status.Set("Open external failed: " + err.Error())
+							}
+						}
+					}).Children(func() {
+						ui.Icon(externalSVG).Style(s.Width(14), s.Height(14))
+						ui.Text("Open URL")
+					})
+					ui.Spacer()
+					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						ui.Box().Style(serviceDotSt)
+						ui.Text(func() string {
+							e := a.active()
+							if e == nil {
+								return ""
+							}
+							return e.spec.Name
+						}).Style(serviceTitleSt)
 					})
 				})
-			})
 
-			ui.Row().Style(statusBarSt).Children(func() {
-				ui.Text(func() string {
-					e := a.active()
-					if e == nil {
-						return ""
-					}
-					pidText := "PID n/a"
-					if p := e.pid.Get(); p > 0 {
-						pidText = fmt.Sprintf("PID %d", p)
-					}
-					return fmt.Sprintf("%s | %s", pidText, services.ShortURL(e.url.Get(), 64))
-				}).Style(metaSt)
-				ui.Spacer()
-				ui.Text(a.status).Style(metaSt)
+				ui.Column().Style(webviewWrapSt).Children(func() {
+					ui.For(a.loaded, func(e *serviceEntry) string { return e.spec.ID }, func(e *serviceEntry) {
+						ui.WebView(e.view).Style(webviewSt).Hidden(func() bool {
+							return a.activeID.Get() != e.spec.ID
+						})
+					})
+				})
+
+				ui.Row().Style(statusBarSt).Children(func() {
+					ui.Text(func() string {
+						e := a.active()
+						if e == nil {
+							return ""
+						}
+						pidText := "PID n/a"
+						if p := e.pid.Get(); p > 0 {
+							pidText = fmt.Sprintf("PID %d", p)
+						}
+						return fmt.Sprintf("%s | %s", pidText, services.ShortURL(e.url.Get(), 64))
+					}).Style(metaSt)
+					ui.Spacer()
+					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						ui.Box().Style(statusDotSt)
+						ui.Text(a.status).Style(metaSt)
+					})
+				})
 			})
 		})
 	})
@@ -552,16 +598,7 @@ func main() {
 	if appCfgErr != nil {
 		log.Printf("app config: %v", appCfgErr)
 	}
-	theme := appCfg.ThemeValue()
-	if env := os.Getenv("CAPATAZ_THEME"); env != "" {
-		theme = env
-	}
-	switch theme {
-	case "dark":
-		mygo.Theme.SetSource(mygo.ThemeDark)
-	case "light":
-		mygo.Theme.SetSource(mygo.ThemeLight)
-	}
+	mygo.Theme.SetSource(mygo.ThemeDark)
 	app := newSpikeApp(specs, appCfg)
 	if cfgErr != nil {
 		app.status.Set("Config error: " + cfgErr.Error())
@@ -575,13 +612,14 @@ func main() {
 			log.Fatal("system webview is not available")
 		}
 		app.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Capataz",
-			Width:     1280,
-			Height:    820,
-			MinWidth:  720,
-			MinHeight: 480,
-			StateKey:  "capataz-spike",
-			Content:   ui.View(app.view),
+			Title:           "Capataz",
+			Width:           1280,
+			Height:          820,
+			MinWidth:        720,
+			MinHeight:       480,
+			StateKey:        "capataz-spike",
+			BackgroundColor: windowBgCSS,
+			Content:         ui.View(app.view),
 		})
 		app.setupTray()
 

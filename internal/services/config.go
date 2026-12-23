@@ -11,7 +11,6 @@ import (
 
 // AppConfig holds general settings for the whole app.
 type AppConfig struct {
-	Theme     string `json:"theme,omitempty"`
 	UserAgent string `json:"user_agent,omitempty"`
 }
 
@@ -41,20 +40,7 @@ func LoadAppConfig() (AppConfig, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
-	switch cfg.Theme {
-	case "", "system", "light", "dark":
-	default:
-		return cfg, fmt.Errorf("%s: unknown theme %q", path, cfg.Theme)
-	}
 	return cfg, nil
-}
-
-// ThemeValue returns the configured theme or "system".
-func (c AppConfig) ThemeValue() string {
-	if c.Theme == "" {
-		return "system"
-	}
-	return c.Theme
 }
 
 // EffectiveUserAgent returns the app default user agent, or the Safari default.

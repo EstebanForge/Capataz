@@ -641,10 +641,11 @@ func (a *spikeApp) setupTray() {
 		},
 	})
 	tray, err := mygo.NewTray(mygo.TrayOptions{
-		ID:      "capataz-spike",
-		Icon:    trayIconPNG(),
-		ToolTip: "Capataz",
-		Menu:    menu,
+		ID:             "capataz-spike",
+		Icon:           trayIconPNG(),
+		IconIsTemplate: true,
+		ToolTip:        "Capataz",
+		Menu:           menu,
 	})
 	if err != nil {
 		log.Printf("tray unavailable: %v", err)

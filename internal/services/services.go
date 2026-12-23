@@ -21,6 +21,9 @@ func (s Spec) SessionName() string {
 	return "svc-" + s.ID
 }
 
+// SafariMacUserAgent is the Safari 27.3 user agent reported on macOS.
+const SafariMacUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
+
 // Default returns the six spike target services.
 func Default() []Spec {
 	return []Spec{
@@ -33,6 +36,8 @@ func Default() []Spec {
 			ID:   "whatsapp",
 			Name: "WhatsApp",
 			URL:  "https://web.whatsapp.com/",
+			// WebKitGTK reports Version/60.5, which WhatsApp rejects as Safari below 15.
+			UserAgent: SafariMacUserAgent,
 		},
 		{
 			ID:   "gmail-2",

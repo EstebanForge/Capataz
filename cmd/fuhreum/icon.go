@@ -18,17 +18,19 @@ func trayIconPNG() []byte {
 			img.SetNRGBA(x, y, fg)
 		}
 	}
-	// Draw a minimal "H" mark for Capataz.
+	// Draw a minimal "F" mark for Capataz.
 	for y := 8; y < size-8; y++ {
-		for x := 8; x < 12; x++ {
-			img.SetNRGBA(x, y, white)
-		}
-		for x := size - 12; x < size-8; x++ {
+		for x := 9; x < 13; x++ {
 			img.SetNRGBA(x, y, white)
 		}
 	}
-	for y := 14; y < 18; y++ {
-		for x := 12; x < size-12; x++ {
+	for y := 8; y < 12; y++ {
+		for x := 13; x < size-9; x++ {
+			img.SetNRGBA(x, y, white)
+		}
+	}
+	for y := 15; y < 19; y++ {
+		for x := 13; x < size-12; x++ {
 			img.SetNRGBA(x, y, white)
 		}
 	}

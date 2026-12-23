@@ -172,8 +172,9 @@ type panelState struct {
 	removeTargetLabel *ui.Signal[string]
 
 	// Settings editor fields.
-	setUA         *ui.Signal[string]
-	setGlobalMods *ui.Signal[string]
+	setUA          *ui.Signal[string]
+	setGlobalMods  *ui.Signal[string]
+	setCloseToTray *ui.Signal[bool]
 }
 
 func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState {
@@ -201,6 +202,7 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState 
 		removeTargetLabel: ui.NewSignal(""),
 		setUA:             ui.NewSignal(cfg.UserAgent),
 		setGlobalMods:     ui.NewSignal(strings.Join(cfg.GlobalMods, ", ")),
+		setCloseToTray:    ui.NewSignal(cfg.CloseToTray),
 	}
 	if len(entries) > 0 {
 		ps.loadEntry(entries[0])
@@ -232,6 +234,7 @@ func (a *spikeApp) openServices() {
 func (a *spikeApp) openSettings() {
 	a.panels.setUA.Set(a.appCfg.UserAgent)
 	a.panels.setGlobalMods.Set(strings.Join(a.appCfg.GlobalMods, ", "))
+	a.panels.setCloseToTray.Set(a.appCfg.CloseToTray)
 	a.panelMode.Set(panelSettings)
 	a.status.Set("Settings")
 }
@@ -582,6 +585,7 @@ func (a *spikeApp) settingsPanel() {
 
 		ui.Column().Style(settingsCardSt).Children(func() {
 			ui.Text("General").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+			ui.Switch(a.panels.setCloseToTray, "Close window to system tray")
 			ui.Text("Default User-Agent").Style(fieldLabelSt)
 			ui.TextInput(a.panels.setUA).Placeholder(services.SafariMacUserAgent).Style(inputSt)
 			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
@@ -632,8 +636,9 @@ func (a *spikeApp) settingsPanel() {
 		ui.Row().Style(s.Justify(s.End)).Children(func() {
 			ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
 				cfg := services.AppConfig{
-					UserAgent:  strings.TrimSpace(a.panels.setUA.Peek()),
-					GlobalMods: splitCSV(a.panels.setGlobalMods.Peek()),
+					UserAgent:   strings.TrimSpace(a.panels.setUA.Peek()),
+					GlobalMods:  splitCSV(a.panels.setGlobalMods.Peek()),
+					CloseToTray: a.panels.setCloseToTray.Peek(),
 				}
 				if err := services.SaveAppConfig(cfg); err != nil {
 					a.status.Set("Save failed: " + err.Error())

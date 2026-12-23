@@ -12,8 +12,9 @@ import (
 
 // AppConfig holds general settings for the whole app.
 type AppConfig struct {
-	UserAgent  string   `json:"user_agent,omitempty"`
-	GlobalMods []string `json:"global_mods,omitempty"`
+	UserAgent   string   `json:"user_agent,omitempty"`
+	GlobalMods  []string `json:"global_mods,omitempty"`
+	CloseToTray bool     `json:"close_to_tray,omitempty"`
 }
 
 // AppConfigPath returns the per-user general app configuration path.

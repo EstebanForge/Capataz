@@ -49,6 +49,7 @@ type spikeApp struct {
 	userAgent   string
 	navigated   *ui.Signal[int]
 	status      *ui.Signal[string]
+	quitting    bool
 	mu          sync.Mutex
 	byID        map[string]*serviceEntry
 }
@@ -723,6 +724,10 @@ func main() {
 		app.status.Set("Config error: " + appCfgErr.Error())
 	}
 
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		app.quitting = true
+	})
+
 	mygo.App.WhenReady(func() {
 		if !mygo.WebViewAvailable() {
 			log.Fatal("system webview is not available")
@@ -738,6 +743,12 @@ func main() {
 			TitleBarHeight:  46,
 			BackgroundColor: windowBgCSS,
 			Content:         ui.View(app.view),
+		})
+		app.win.OnClose(func(e *mygo.CloseEvent) {
+			if !app.quitting && app.appCfg.CloseToTray {
+				e.PreventDefault()
+				app.win.Hide()
+			}
 		})
 		app.setupTray()
 

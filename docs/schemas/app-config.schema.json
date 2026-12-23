@@ -22,6 +22,11 @@
       },
       "uniqueItems": true,
       "default": []
+    },
+    "close_to_tray": {
+      "type": "boolean",
+      "description": "When true, closing the main window hides Capataz to the system tray instead of quitting.",
+      "default": false
     }
   }
 }

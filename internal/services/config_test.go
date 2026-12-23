@@ -8,8 +8,9 @@ import (
 func TestSaveAndLoadAppConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	want := AppConfig{
-		UserAgent:  "CustomAgent/1.0",
-		GlobalMods: []string{"dark-scrollbars"},
+		UserAgent:   "CustomAgent/1.0",
+		GlobalMods:  []string{"dark-scrollbars"},
+		CloseToTray: true,
 	}
 	if err := SaveAppConfigTo(path, want); err != nil {
 		t.Fatalf("SaveAppConfigTo() error: %v", err)
@@ -23,6 +24,9 @@ func TestSaveAndLoadAppConfig(t *testing.T) {
 	}
 	if len(got.GlobalMods) != 1 || got.GlobalMods[0] != "dark-scrollbars" {
 		t.Fatalf("GlobalMods = %v, want %v", got.GlobalMods, want.GlobalMods)
+	}
+	if !got.CloseToTray {
+		t.Fatalf("CloseToTray = false, want true")
 	}
 }
 

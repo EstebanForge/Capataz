@@ -37,12 +37,15 @@ type serviceEntry struct {
 
 type spikeApp struct {
 	win         *mygo.Window
-	settingsWin *mygo.Window
 	tray        *mygo.Tray
 	bridge      *mods.Bridge
+	appCfg      services.AppConfig
 	entries     []*serviceEntry
+	railEntries *ui.Signal[[]*serviceEntry]
 	loaded      *ui.Signal[[]*serviceEntry]
 	activeID    *ui.Signal[string]
+	panelMode   *ui.Signal[panelMode]
+	panels      *panelState
 	userAgent   string
 	navigated   *ui.Signal[int]
 	status      *ui.Signal[string]
@@ -50,34 +53,51 @@ type spikeApp struct {
 	byID        map[string]*serviceEntry
 }
 
-func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
-	entries := make([]*serviceEntry, 0, len(specs))
-	byID := make(map[string]*serviceEntry, len(specs))
-	for _, spec := range specs {
-		entry := &serviceEntry{
-			spec:      spec,
-			session:   mygo.NewSession(spec.SessionName()),
-			icon:      ui.NewSignal[ui.ImageSource](nil),
-			title:     ui.NewSignal(spec.Name),
-			url:       ui.NewSignal(spec.ResolvedURL()),
-			unread:    ui.NewSignal(0),
-			suspended: ui.NewSignal(false),
-			muted:     ui.NewSignal(false),
-			audible:   ui.NewSignal(false),
-			pid:       ui.NewSignal(0),
-		}
-		entries = append(entries, entry)
-		byID[spec.ID] = entry
+func (a *spikeApp) newEntry(spec services.Spec) *serviceEntry {
+	entry := &serviceEntry{
+		spec:      spec,
+		session:   mygo.NewSession(spec.SessionName()),
+		icon:      ui.NewSignal[ui.ImageSource](nil),
+		title:     ui.NewSignal(spec.Name),
+		url:       ui.NewSignal(spec.ResolvedURL()),
+		unread:    ui.NewSignal(0),
+		suspended: ui.NewSignal(false),
+		muted:     ui.NewSignal(false),
+		audible:   ui.NewSignal(false),
+		pid:       ui.NewSignal(0),
 	}
-	return &spikeApp{
-		entries:   entries,
-		byID:      byID,
+	a.mu.Lock()
+	a.byID[spec.ID] = entry
+	a.mu.Unlock()
+	return entry
+}
+
+func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
+	app := &spikeApp{
+		appCfg:    cfg,
+		byID:      make(map[string]*serviceEntry, len(specs)),
 		loaded:    ui.NewSignalFunc[[]*serviceEntry](nil, nil),
-		activeID:  ui.NewSignal(entries[0].spec.ID),
+		panelMode: ui.NewSignal(panelService),
 		userAgent: cfg.EffectiveUserAgent(),
 		navigated: ui.NewSignal(0),
 		status:    ui.NewSignal("Ready"),
 	}
+	entries := make([]*serviceEntry, 0, len(specs))
+	for _, spec := range specs {
+		entries = append(entries, app.newEntry(spec))
+	}
+	app.entries = entries
+	app.railEntries = ui.NewSignalFunc(append([]*serviceEntry(nil), entries...), nil)
+	activeID := ""
+	for _, e := range entries {
+		if !e.spec.Disabled {
+			activeID = e.spec.ID
+			break
+		}
+	}
+	app.activeID = ui.NewSignal(activeID)
+	app.panels = newPanelState(entries, cfg)
+	return app
 }
 
 func (a *spikeApp) active() *serviceEntry {
@@ -110,15 +130,19 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		DevTools:             mygo.DevToolsEnabled,
 		BackgroundThrottling: mygo.ThrottlingOn,
 	}
-	mod, modErr := mods.LoadForService(e.spec.ID)
-	if modErr != nil {
-		log.Printf("service=%s event=mod_error err=%v", e.spec.ID, modErr)
-		a.status.Set(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
-	}
-	if mod != nil {
-		if origin := serviceOrigin(url); origin != "" {
-			pageOpts.PreloadScript = mod.BuildPreloadScript()
-			pageOpts.TrustedOrigins = []string{origin}
+	var mod *mods.Mod
+	if !e.spec.ModDisabled {
+		var modErr error
+		mod, modErr = mods.LoadForService(e.spec.ID)
+		if modErr != nil {
+			log.Printf("service=%s event=mod_error err=%v", e.spec.ID, modErr)
+			a.status.Set(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
+		}
+		if mod != nil {
+			if origin := serviceOrigin(url); origin != "" {
+				pageOpts.PreloadScript = mod.BuildPreloadScript()
+				pageOpts.TrustedOrigins = []string{origin}
+			}
 		}
 	}
 
@@ -240,6 +264,7 @@ func (a *spikeApp) wirePage(e *serviceEntry, page *mygo.Page) {
 }
 
 func (a *spikeApp) selectService(e *serviceEntry) {
+	a.panelMode.Set(panelService)
 	a.activeID.Set(e.spec.ID)
 	a.ensureLoaded(e)
 	if e.view != nil && e.suspended.Peek() {
@@ -388,49 +413,6 @@ func (a *spikeApp) iconButton(e *serviceEntry) {
 	})
 }
 
-func (a *spikeApp) openSettings() {
-	if a.settingsWin != nil {
-		a.settingsWin.Show()
-		a.settingsWin.Focus()
-		return
-	}
-	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:           "Settings",
-		Width:           560,
-		Height:          360,
-		BackgroundColor: windowBgCSS,
-		Content:         ui.View(a.settingsView),
-	})
-	a.settingsWin = win
-	win.OnClosed(func() { a.settingsWin = nil })
-}
-
-func (a *spikeApp) settingsView() {
-	ui.Current().SetTheme(capatazTheme())
-	servicesPath, _ := services.ConfigPath()
-	appPath, _ := services.AppConfigPath()
-	ui.Column().Style(settingsRootSt).Children(func() {
-		ui.Text("Settings").Style(s.FontSize(20), s.FontWeight(s.Bold))
-		ui.Text("Version " + mygo.App.Version()).Style(mutedSt)
-		ui.Column().Style(settingsCardSt).Children(func() {
-			ui.Text("Service config").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-			ui.Text(servicesPath).Style(metaSt)
-		})
-		ui.Column().Style(settingsCardSt).Children(func() {
-			ui.Text("App config").Style(s.FontSize(13), s.FontWeight(s.Semibold))
-			ui.Text(appPath).Style(metaSt)
-		})
-		ui.Spacer()
-		ui.Row().Style(s.Justify(s.End)).Children(func() {
-			ui.Button("Close").Style(toolBtnSt).OnClick(func() {
-				if a.settingsWin != nil {
-					a.settingsWin.Close()
-				}
-			})
-		})
-	})
-}
-
 func (a *spikeApp) openAbout() {
 	go func() {
 		_, _ = mygo.Dialog.Message(mygo.MessageOptions{
@@ -453,9 +435,11 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 		}
 		return s.Of(s.Width(width), s.Padding(top, 0, 12, 0))
 	})).Children(func() {
-		for _, entry := range a.entries {
-			a.iconButton(entry)
-		}
+		ui.For(a.railEntries, func(e *serviceEntry) string { return e.spec.ID }, func(entry *serviceEntry) {
+			ui.Show(func() bool { return !entry.spec.Disabled }, func() {
+				a.iconButton(entry)
+			})
+		})
 		ui.Spacer()
 		ui.Box().Focusable().Role(ui.RoleButton).
 			Label("Menu").
@@ -464,6 +448,7 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 			Style(gearButtonSt).
 			PopoverMenuButton(func(m *ui.Menu) {
 				m.Style(menuPanelSt)
+				m.Item("Services").OnClick(func() { a.openServices() })
 				m.Item("Settings").OnClick(func() { a.openSettings() })
 				m.Item("Check for Updates…").OnClick(updater.CheckForUpdates)
 				m.Separator()
@@ -483,7 +468,19 @@ func (a *spikeApp) view() {
 
 		ui.Column().Style(contentShellSt).Children(func() {
 			ui.Column().Style(contentSt).Children(func() {
-				ui.Row().DragWindow().Style(toolbarSt, s.Dynamic(func() s.Attr {
+				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, func() {
+					a.panelHeader("Services & Mods", func() {
+						ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
+							a.panels.addName.Set("")
+							a.panels.addURL.Set("https://")
+							a.panels.addOpen.Set(true)
+						}).Children(func() { ui.Text("+ Add Service") })
+					})
+				})
+				ui.Show(func() bool { return a.panelMode.Get() == panelSettings }, func() {
+					a.panelHeader("Settings", nil)
+				})
+				ui.Row().DragWindow().Hidden(func() bool { return a.panelMode.Get() != panelService }).Style(toolbarSt, s.Dynamic(func() s.Attr {
 					b := bar.Get()
 					right := float32(12)
 					if b.Right > 0 {
@@ -575,7 +572,9 @@ func (a *spikeApp) view() {
 					})
 				})
 
-				ui.Column().Style(webviewWrapSt).Children(func() {
+				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, a.servicesPanel)
+				ui.Show(func() bool { return a.panelMode.Get() == panelSettings }, a.settingsPanel)
+				ui.Column().Hidden(func() bool { return a.panelMode.Get() != panelService }).Style(webviewWrapSt).Children(func() {
 					ui.For(a.loaded, func(e *serviceEntry) string { return e.spec.ID }, func(e *serviceEntry) {
 						ui.WebView(e.view).Style(webviewSt).Hidden(func() bool {
 							return a.activeID.Get() != e.spec.ID

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EstebanForge/Capataz/blob/main/docs/schemas/services.schema.json",
+  "title": "Capataz Services Configuration",
+  "description": "Ordered list of service definitions and overrides stored in <UserConfigDir>/Capataz/services.json. Built-in IDs inherit defaults for omitted fields; unknown IDs define custom services.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["services"],
+  "properties": {
+    "services": {
+      "type": "array",
+      "description": "Services displayed on the Rail in order. Built-in services not listed are still available with their defaults unless disabled or removed.",
+      "items": {
+        "$ref": "#/$defs/service"
+      }
+    }
+  },
+  "$defs": {
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+          "description": "Unique service identifier. Also names the persistent session (svc-<id>) and the optional per-service mod directory (mods/<id>/)."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name shown in tooltips, toolbar, and the Services screen."
+        },
+        "url": {
+          "type": "string",
+          "description": "Service entry URL or template containing {{option}} placeholders (for example https://{{workspace}}.harvestapp.com/)."
+        },
+        "user_agent": {
+          "type": "string",
+          "description": "Optional per-service User-Agent override. Empty uses the app default from config.json."
+        },
+        "options": {
+          "type": "object",
+          "description": "Key-value substitutions for {{placeholder}} tokens in the service URL.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "in_app_hosts": {
+          "type": "array",
+          "description": "Additional HTTPS hostnames that navigate inside the service webview instead of opening in the default OS browser (for example accounts.google.com).",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this service is shown on the Rail. Defaults to true when omitted.",
+          "default": true
+        },
+        "mod_enabled": {
+          "type": "boolean",
+          "description": "Whether the per-service mod in mods/<id>/ is loaded for this service. Defaults to true when omitted.",
+          "default": true
+        }
+      }
+    }
+  }
+}

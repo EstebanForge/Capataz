@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EstebanForge/Capataz/blob/main/docs/schemas/app-config.schema.json",
+  "title": "Capataz App Configuration",
+  "description": "General application settings stored in <UserConfigDir>/Capataz/config.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "user_agent": {
+      "type": "string",
+      "description": "Default User-Agent string reported by all service webviews unless overridden per service. When omitted or empty, Capataz uses the built-in Safari macOS user agent.",
+      "examples": [
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
+      ]
+    },
+    "global_mods": {
+      "type": "array",
+      "description": "Optional list of mod IDs from <UserConfigDir>/Capataz/mods/ that are enabled for every service.",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+      },
+      "uniqueItems": true,
+      "default": []
+    }
+  }
+}

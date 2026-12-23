@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/EstebanForge/Capataz/blob/main/docs/schemas/mod-manifest.schema.json",
+  "title": "Capataz Mod Manifest",
+  "description": "Manifest describing a service mod loaded from <UserConfigDir>/Capataz/mods/<id>/manifest.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "name"],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Unique mod identifier matching its directory name under mods/."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable display name shown in the Services & Mods screen."
+    },
+    "version": {
+      "type": "string",
+      "description": "Optional mod version string (for example 0.1.0)."
+    },
+    "preload": {
+      "type": "array",
+      "description": "Relative paths to JavaScript files injected into the service webview before page scripts run.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "css": {
+      "type": "array",
+      "description": "Relative paths to CSS files injected into the service webview.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "hosts": {
+      "type": "array",
+      "description": "Allowlisted HTTPS hostnames the mod may call through the Capataz Go bridge.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "popup_hosts": {
+      "type": "array",
+      "description": "HTTPS hostnames allowed to open in-app popup windows sharing the service session and window.opener.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "secrets": {
+      "type": "array",
+      "description": "Names of secret keys stored in Go storage (never exposed directly to page JS).",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "inject_secrets": {
+      "type": "object",
+      "description": "Per-host outbound HTTP header injection populated by Go from stored mod secrets.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

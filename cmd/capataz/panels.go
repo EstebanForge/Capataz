@@ -1,0 +1,688 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+
+	"github.com/EstebanForge/Capataz/internal/icons"
+	"github.com/EstebanForge/Capataz/internal/mods"
+	"github.com/EstebanForge/Capataz/internal/services"
+)
+
+type panelMode string
+
+const (
+	panelService  panelMode = "service"
+	panelServices panelMode = "services"
+	panelSettings panelMode = "settings"
+)
+
+var (
+	slugStripRe = regexp.MustCompile(`[^a-z0-9_-]+`)
+
+	panelBodySt = s.Of(
+		s.Grow(1),
+		s.Width(s.Fill),
+		s.Padding(18, 22),
+		s.Gap(14),
+		s.Background(s.Hex("#263846")),
+		s.Overflow(s.Scroll),
+	)
+	panelSplitSt = s.Of(
+		s.Grow(1),
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Background(s.Hex("#263846")),
+		s.Overflow(s.Clip),
+	)
+	panelListSt = s.Of(
+		s.Width(256),
+		s.Shrink(0),
+		s.Height(s.Fill),
+		s.Padding(12),
+		s.Gap(6),
+		s.Background(s.Hex("#20212b")),
+		s.BorderWidth(0, 1, 0, 0),
+		s.BorderColor(frameBorderColor),
+		s.Overflow(s.Scroll),
+	)
+	panelDetailSt = s.Of(
+		s.Grow(1),
+		s.Height(s.Fill),
+		s.Padding(20, 24),
+		s.Gap(14),
+		s.Overflow(s.Scroll),
+	)
+	panelRowSt = s.Of(
+		s.Width(s.Fill),
+		s.Padding(8, 10),
+		s.Radius(8),
+		s.Gap(8),
+		s.Align(s.Center),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.RGBA(254, 215, 165, 0.08))),
+	)
+	panelRowActiveSt = s.Of(
+		panelRowSt,
+		s.Background(s.Hex("#534145")),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(254, 215, 165, 0.35)),
+	)
+	miniTileSt = s.Of(
+		s.Width(28),
+		s.Height(28),
+		s.Radius(8),
+		s.Shrink(0),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(tileBg),
+		s.TextColor(tileTextColor),
+		s.Overflow(s.Clip),
+	)
+	fieldLabelSt = s.Of(
+		s.FontSize(12),
+		s.FontWeight(s.Semibold),
+		s.TextColor(s.Hex("#dedcdc")),
+	)
+	inputSt = s.Of(
+		s.Width(s.Fill),
+		s.Padding(7, 10),
+		s.Radius(6),
+		s.Background(s.Hex("#2d4354")),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(115, 118, 106, 0.65)),
+		s.TextColor(s.Hex("#dedcdc")),
+		s.FontSize(13),
+	)
+	primaryBtnSt = s.Of(
+		s.Padding(7, 14),
+		s.Radius(7),
+		s.Background(s.Hex("#fed7a5")),
+		s.TextColor(s.Hex("#20212b")),
+		s.FontSize(13),
+		s.FontWeight(s.Semibold),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.Hex("#f5c689"))),
+	)
+	dangerBtnSt = s.Of(
+		s.Padding(6, 12),
+		s.Radius(7),
+		s.Background(s.RGBA(180, 24, 45, 0.18)),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(180, 24, 45, 0.65)),
+		s.TextColor(s.Hex("#dedcdc")),
+		s.FontSize(12),
+		s.FontWeight(s.Semibold),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.RGBA(180, 24, 45, 0.35))),
+	)
+	smallIconBtnSt = s.Of(
+		s.Width(22),
+		s.Height(22),
+		s.Radius(5),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.RGBA(255, 255, 255, 0.06)),
+		s.TextColor(s.Hex("#dedcdc")),
+		s.FontSize(11),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(s.RGBA(254, 215, 165, 0.16))),
+	)
+	dialogCardSt = s.Of(
+		s.Width(420),
+		s.Padding(20),
+		s.Gap(12),
+		s.Radius(12),
+		s.Background(s.Hex("#20212b")),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(115, 118, 106, 0.65)),
+	)
+)
+
+type panelState struct {
+	selectedID *ui.Signal[string]
+	svcList    *ui.Signal[[]*serviceEntry]
+
+	// Selected service editor fields.
+	editName       *ui.Signal[string]
+	editURL        *ui.Signal[string]
+	editUA         *ui.Signal[string]
+	editHosts      *ui.Signal[string]
+	editEnabled    *ui.Signal[bool]
+	editModEnabled *ui.Signal[bool]
+
+	// Add-service dialog fields.
+	addOpen *ui.Signal[bool]
+	addName *ui.Signal[string]
+	addURL  *ui.Signal[string]
+
+	// Remove-service confirmation dialog fields.
+	removeOpen        *ui.Signal[bool]
+	removeDeleteData  *ui.Signal[bool]
+	removeTargetID    *ui.Signal[string]
+	removeTargetLabel *ui.Signal[string]
+
+	// Settings editor fields.
+	setUA         *ui.Signal[string]
+	setGlobalMods *ui.Signal[string]
+}
+
+func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState {
+	firstID := ""
+	if len(entries) > 0 {
+		firstID = entries[0].spec.ID
+	}
+	list := make([]*serviceEntry, len(entries))
+	copy(list, entries)
+	ps := &panelState{
+		selectedID:        ui.NewSignal(firstID),
+		svcList:           ui.NewSignalFunc(list, nil),
+		editName:          ui.NewSignal(""),
+		editURL:           ui.NewSignal(""),
+		editUA:            ui.NewSignal(""),
+		editHosts:         ui.NewSignal(""),
+		editEnabled:       ui.NewSignal(true),
+		editModEnabled:    ui.NewSignal(true),
+		addOpen:           ui.NewSignal(false),
+		addName:           ui.NewSignal(""),
+		addURL:            ui.NewSignal("https://"),
+		removeOpen:        ui.NewSignal(false),
+		removeDeleteData:  ui.NewSignal(false),
+		removeTargetID:    ui.NewSignal(""),
+		removeTargetLabel: ui.NewSignal(""),
+		setUA:             ui.NewSignal(cfg.UserAgent),
+		setGlobalMods:     ui.NewSignal(strings.Join(cfg.GlobalMods, ", ")),
+	}
+	if len(entries) > 0 {
+		ps.loadEntry(entries[0])
+	}
+	return ps
+}
+
+func (ps *panelState) loadEntry(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	ps.selectedID.Set(e.spec.ID)
+	ps.editName.Set(e.spec.Name)
+	ps.editURL.Set(e.spec.URL)
+	ps.editUA.Set(e.spec.UserAgent)
+	ps.editHosts.Set(strings.Join(e.spec.InAppHosts, ", "))
+	ps.editEnabled.Set(!e.spec.Disabled)
+	ps.editModEnabled.Set(!e.spec.ModDisabled)
+}
+
+func (a *spikeApp) openServices() {
+	if e := a.selectedPanelEntry(); e != nil {
+		a.panels.loadEntry(e)
+	}
+	a.panelMode.Set(panelServices)
+	a.status.Set("Services & Mods")
+}
+
+func (a *spikeApp) openSettings() {
+	a.panels.setUA.Set(a.appCfg.UserAgent)
+	a.panels.setGlobalMods.Set(strings.Join(a.appCfg.GlobalMods, ", "))
+	a.panelMode.Set(panelSettings)
+	a.status.Set("Settings")
+}
+
+func (a *spikeApp) selectedPanelEntry() *serviceEntry {
+	id := a.panels.selectedID.Peek()
+	for _, e := range a.panels.svcList.Peek() {
+		if e.spec.ID == id {
+			return e
+		}
+	}
+	list := a.panels.svcList.Peek()
+	if len(list) > 0 {
+		return list[0]
+	}
+	return nil
+}
+
+func (a *spikeApp) saveAllSpecs(msg string) {
+	list := a.panels.svcList.Peek()
+	specs := make([]services.Spec, 0, len(list))
+	for _, e := range list {
+		specs = append(specs, e.spec)
+	}
+	if err := services.Save(specs); err != nil {
+		a.status.Set("Save failed: " + err.Error())
+		log.Printf("services save: %v", err)
+		return
+	}
+	a.mu.Lock()
+	a.entries = append([]*serviceEntry(nil), list...)
+	a.mu.Unlock()
+	a.railEntries.Set(append([]*serviceEntry(nil), list...))
+	a.status.Set(msg)
+}
+
+func (a *spikeApp) moveService(id string, delta int) {
+	cur := a.panels.svcList.Peek()
+	idx := -1
+	for i, e := range cur {
+		if e.spec.ID == id {
+			idx = i
+			break
+		}
+	}
+	target := idx + delta
+	if idx < 0 || target < 0 || target >= len(cur) {
+		return
+	}
+	next := make([]*serviceEntry, len(cur))
+	copy(next, cur)
+	next[idx], next[target] = next[target], next[idx]
+	a.panels.svcList.Set(next)
+	a.saveAllSpecs("Reordered services (saved to services.json)")
+}
+
+func (a *spikeApp) saveSelectedService() {
+	e := a.selectedPanelEntry()
+	if e == nil {
+		return
+	}
+	e.spec.Name = strings.TrimSpace(a.panels.editName.Peek())
+	if e.spec.Name == "" {
+		e.spec.Name = e.spec.ID
+	}
+	e.spec.URL = strings.TrimSpace(a.panels.editURL.Peek())
+	e.spec.UserAgent = strings.TrimSpace(a.panels.editUA.Peek())
+	e.spec.InAppHosts = splitCSV(a.panels.editHosts.Peek())
+	e.spec.Disabled = !a.panels.editEnabled.Peek()
+	e.spec.ModDisabled = !a.panels.editModEnabled.Peek()
+	a.panels.svcList.Set(append([]*serviceEntry(nil), a.panels.svcList.Peek()...))
+	a.saveAllSpecs("Saved " + e.spec.Name + " to services.json")
+}
+
+func (a *spikeApp) addCustomService(name, rawURL string) {
+	name = strings.TrimSpace(name)
+	rawURL = strings.TrimSpace(rawURL)
+	if name == "" || rawURL == "" {
+		a.status.Set("Name and URL are required")
+		return
+	}
+	base := slugify(name)
+	id := base
+	a.mu.Lock()
+	for i := 2; ; i++ {
+		if _, exists := a.byID[id]; !exists {
+			break
+		}
+		id = fmt.Sprintf("%s-%d", base, i)
+	}
+	a.mu.Unlock()
+	spec := services.Spec{ID: id, Name: name, URL: rawURL}
+	entry := a.newEntry(spec)
+	next := append(append([]*serviceEntry(nil), a.panels.svcList.Peek()...), entry)
+	a.panels.svcList.Set(next)
+	a.panels.loadEntry(entry)
+	a.panels.addOpen.Set(false)
+	a.saveAllSpecs("Added " + spec.Name + " (saved to services.json)")
+	go a.loadIcon(entry)
+}
+
+func (a *spikeApp) confirmRemoveService() {
+	id := a.panels.removeTargetID.Peek()
+	delData := a.panels.removeDeleteData.Peek()
+	if id == "" {
+		return
+	}
+	cur := a.panels.svcList.Peek()
+	next := make([]*serviceEntry, 0, len(cur))
+	for _, e := range cur {
+		if e.spec.ID == id {
+			continue
+		}
+		next = append(next, e)
+	}
+	a.mu.Lock()
+	delete(a.byID, id)
+	a.mu.Unlock()
+	a.panels.svcList.Set(next)
+	a.panels.removeOpen.Set(false)
+	a.panels.removeDeleteData.Set(false)
+	if delData {
+		if dir, err := os.UserConfigDir(); err == nil {
+			_ = os.RemoveAll(filepath.Join(dir, "Capataz", "sessions", "svc-"+id))
+		}
+		if dir, err := icons.CachePath(id); err == nil {
+			_ = os.Remove(dir)
+		}
+	}
+	if len(next) > 0 {
+		a.panels.loadEntry(next[0])
+		if a.activeID.Peek() == id {
+			a.activeID.Set(next[0].spec.ID)
+		}
+	}
+	msg := "Removed " + id + " from services.json"
+	if delData {
+		msg += " (session data deleted)"
+	}
+	a.saveAllSpecs(msg)
+}
+
+func (a *spikeApp) panelHeader(title string, right func()) {
+	bar := ui.Current().TitleBar()
+	ui.Row().DragWindow().Style(toolbarSt, s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		rightPad := float32(12)
+		if b.Right > 0 {
+			rightPad = max(rightPad, b.Right)
+		}
+		return s.Padding(8, rightPad, 8, 12)
+	})).Children(func() {
+		ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+			a.panelMode.Set(panelService)
+		}).Children(func() {
+			ui.Icon(backSVG).Style(s.Width(14), s.Height(14))
+			ui.Text("Back")
+		})
+		ui.Text(title).Style(serviceTitleSt, s.Padding(0, 0, 0, 8))
+		ui.Spacer()
+		if right != nil {
+			right()
+		}
+	})
+}
+
+func (a *spikeApp) servicesPanel() {
+	ui.Row().Style(panelSplitSt).Children(func() {
+		// Left service list pane.
+		ui.Column().Style(panelListSt).Children(func() {
+			ui.For(a.panels.svcList, func(e *serviceEntry) string { return e.spec.ID }, func(e *serviceEntry) {
+				ui.Row().Style(s.Dynamic(func() s.Attr {
+					if a.panels.selectedID.Get() == e.spec.ID {
+						return panelRowActiveSt
+					}
+					return panelRowSt
+				})).OnClick(func() {
+					a.panels.loadEntry(e)
+				}).Children(func() {
+					ui.Box().Style(miniTileSt).Children(func() {
+						ui.Show(func() bool { return e.icon.Get() != nil }, func() {
+							ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(22), s.Height(22))
+						}, func() {
+							ui.Text(initial(e.spec.Name)).Style(s.FontSize(12), s.FontWeight(s.Bold))
+						})
+					})
+					ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+						ui.Text(e.spec.Name).Style(s.FontSize(13), s.FontWeight(s.Medium))
+						if e.spec.Disabled {
+							ui.Text("Hidden").Style(metaSt)
+						}
+					})
+					ui.ButtonBase().Label("Move up").Style(smallIconBtnSt).OnClick(func() {
+						a.moveService(e.spec.ID, -1)
+					}).Children(func() { ui.Text("↑") })
+					ui.ButtonBase().Label("Move down").Style(smallIconBtnSt).OnClick(func() {
+						a.moveService(e.spec.ID, 1)
+					}).Children(func() { ui.Text("↓") })
+				})
+			})
+			ui.Spacer()
+			ui.Button("+ Add Service").Style(primaryBtnSt, s.Width(s.Fill)).OnClick(func() {
+				a.panels.addName.Set("")
+				a.panels.addURL.Set("https://")
+				a.panels.addOpen.Set(true)
+			})
+		})
+
+		// Right service detail pane.
+		ui.Column().Style(panelDetailSt).Children(func() {
+			ui.Show(func() bool { return a.panels.selectedID.Get() != "" }, func() {
+				id := a.panels.selectedID.Get()
+				e := a.selectedPanelEntry()
+				if e == nil {
+					return
+				}
+				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Box().Style(miniTileSt, s.Width(40), s.Height(40), s.Radius(10)).Children(func() {
+						ui.Show(func() bool { return e.icon.Get() != nil }, func() {
+							ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(30), s.Height(30))
+						}, func() {
+							ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
+						})
+					})
+					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+						ui.Text(e.spec.Name).Style(s.FontSize(18), s.FontWeight(s.Bold))
+						ui.Text("Session: " + e.spec.SessionName()).Style(metaSt)
+					})
+					ui.ButtonBase().Style(dangerBtnSt).OnClick(func() {
+						a.panels.removeTargetID.Set(id)
+						a.panels.removeTargetLabel.Set(e.spec.Name)
+						a.panels.removeDeleteData.Set(false)
+						a.panels.removeOpen.Set(true)
+					}).Children(func() { ui.Text("Remove") })
+				})
+
+				ui.Column().Style(settingsCardSt).Children(func() {
+					ui.Text("Connection").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+					ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+						ui.Switch(a.panels.editEnabled, "Show on Rail")
+					})
+					ui.Text("Display name").Style(fieldLabelSt)
+					ui.TextInput(a.panels.editName).Style(inputSt)
+					ui.Text("URL (supports {{option}} placeholders)").Style(fieldLabelSt)
+					ui.TextInput(a.panels.editURL).Style(inputSt)
+					ui.Text("User-Agent override (blank uses app default)").Style(fieldLabelSt)
+					ui.TextInput(a.panels.editUA).Placeholder(a.appCfg.EffectiveUserAgent()).Style(inputSt)
+					ui.Text("In-app hosts (comma-separated HTTPS hostnames)").Style(fieldLabelSt)
+					ui.TextInput(a.panels.editHosts).Placeholder("accounts.google.com, workspace.google.com").Style(inputSt)
+				})
+
+				ui.Column().Style(settingsCardSt).Children(func() {
+					ui.Text("Mod").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+					m, err := mods.LoadForService(id)
+					switch {
+					case err != nil:
+						ui.Text("Mod error: " + err.Error()).Style(mutedSt)
+					case m != nil:
+						label := m.Manifest.Name
+						if m.Manifest.Version != "" {
+							label += " (v" + m.Manifest.Version + ")"
+						}
+						ui.Row().Style(s.Align(s.Center)).Children(func() {
+							ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+							ui.Spacer()
+							ui.Switch(a.panels.editModEnabled, "Enabled")
+						})
+						if len(m.Manifest.Hosts) > 0 {
+							ui.Text("Hosts: " + strings.Join(m.Manifest.Hosts, ", ")).Style(metaSt)
+						}
+						if len(m.Manifest.PopupHosts) > 0 {
+							ui.Text("Popups: " + strings.Join(m.Manifest.PopupHosts, ", ")).Style(metaSt)
+						}
+						ui.Row().Style(s.Gap(8)).Children(func() {
+							ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+								_ = mygo.Shell.OpenPath(m.Dir)
+							}).Children(func() { ui.Text("Open Mod Folder") })
+						})
+					default:
+						ui.Text("No mod installed for " + id + ".").Style(mutedSt)
+						if modsDir, derr := mods.BaseDir(); derr == nil {
+							ui.Row().Style(s.Gap(8)).Children(func() {
+								ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+									_ = os.MkdirAll(modsDir, 0o700)
+									_ = mygo.Shell.OpenPath(modsDir)
+								}).Children(func() { ui.Text("Open Mods Folder") })
+							})
+						}
+					}
+				})
+
+				ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+					ui.ButtonBase().Style(primaryBtnSt).OnClick(a.saveSelectedService).Children(func() {
+						ui.Text("Save Changes")
+					})
+				})
+			})
+		})
+	})
+
+	// Add-service modal dialog.
+	ui.Dialog(a.panels.addOpen, func(panel ui.Element) {
+		panel.Style(dialogCardSt).Children(func() {
+			ui.Text("Add Service").Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.Text("Display name").Style(fieldLabelSt)
+			ui.TextInput(a.panels.addName).Placeholder("Linear").Style(inputSt)
+			ui.Text("URL").Style(fieldLabelSt)
+			ui.TextInput(a.panels.addURL).Placeholder("https://linear.app/").Style(inputSt)
+			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+				ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+					a.panels.addOpen.Set(false)
+				}).Children(func() { ui.Text("Cancel") })
+				ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
+					a.addCustomService(a.panels.addName.Peek(), a.panels.addURL.Peek())
+				}).Children(func() { ui.Text("Add") })
+			})
+		})
+	})
+
+	// Remove-service confirmation dialog (delete session data off by default).
+	ui.Dialog(a.panels.removeOpen, func(panel ui.Element) {
+		panel.Style(dialogCardSt).Children(func() {
+			ui.Text(func() string {
+				return "Remove " + a.panels.removeTargetLabel.Get() + "?"
+			}).Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.Text("This removes the service from services.json.").Style(mutedSt)
+			ui.Checkbox(a.panels.removeDeleteData, "Delete session data (clean slate)")
+			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+				ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+					a.panels.removeOpen.Set(false)
+				}).Children(func() { ui.Text("Cancel") })
+				ui.ButtonBase().Style(dangerBtnSt).OnClick(a.confirmRemoveService).Children(func() {
+					ui.Text("Remove")
+				})
+			})
+		})
+	})
+}
+
+func (a *spikeApp) settingsPanel() {
+	servicesPath, _ := services.ConfigPath()
+	appPath, _ := services.AppConfigPath()
+	modsDir, _ := mods.BaseDir()
+	iconsDir, _ := icons.CacheDir()
+
+	ui.Column().Style(panelBodySt).Children(func() {
+		ui.Text("Capataz " + mygo.App.Version()).Style(mutedSt)
+
+		ui.Column().Style(settingsCardSt).Children(func() {
+			ui.Text("General").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+			ui.Text("Default User-Agent").Style(fieldLabelSt)
+			ui.TextInput(a.panels.setUA).Placeholder(services.SafariMacUserAgent).Style(inputSt)
+			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
+			ui.TextInput(a.panels.setGlobalMods).Placeholder("dark-scrollbars").Style(inputSt)
+			ui.Row().Style(s.Gap(8)).Children(func() {
+				ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+					a.panels.setUA.Set("")
+				}).Children(func() { ui.Text("Reset User-Agent to Default") })
+			})
+		})
+
+		ui.Column().Style(settingsCardSt).Children(func() {
+			ui.Text("Updates").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+			ui.Row().Style(s.Align(s.Center)).Children(func() {
+				ui.Text("Current version: " + mygo.App.Version()).Style(mutedSt)
+				ui.Spacer()
+				ui.ButtonBase().Style(toolBtnSt).OnClick(updater.CheckForUpdates).Children(func() {
+					ui.Text("Check for Updates…")
+				})
+			})
+		})
+
+		ui.Column().Style(settingsCardSt).Children(func() {
+			ui.Text("Storage & Config").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+			a.pathRow("App config", appPath)
+			a.pathRow("Services config", servicesPath)
+			a.pathRow("Mods directory", modsDir)
+			ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+					ui.Text("Icon cache").Style(fieldLabelSt)
+					ui.Text(iconsDir).Style(metaSt)
+				})
+				ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+					if iconsDir != "" {
+						_ = os.RemoveAll(iconsDir)
+						a.status.Set("Cleared icon cache")
+					}
+				}).Children(func() { ui.Text("Clear Cache") })
+			})
+		})
+
+		ui.Column().Style(settingsCardSt).Children(func() {
+			ui.Text("About").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+			ui.Text("Desktop container for web services. MIT OR Apache-2.0").Style(mutedSt)
+			ui.Text("https://github.com/EstebanForge/Capataz").Style(metaSt)
+		})
+
+		ui.Row().Style(s.Justify(s.End)).Children(func() {
+			ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
+				cfg := services.AppConfig{
+					UserAgent:  strings.TrimSpace(a.panels.setUA.Peek()),
+					GlobalMods: splitCSV(a.panels.setGlobalMods.Peek()),
+				}
+				if err := services.SaveAppConfig(cfg); err != nil {
+					a.status.Set("Save failed: " + err.Error())
+					return
+				}
+				a.appCfg = cfg
+				a.userAgent = cfg.EffectiveUserAgent()
+				a.status.Set("Saved config.json")
+			}).Children(func() { ui.Text("Save Changes") })
+		})
+	})
+}
+
+func (a *spikeApp) pathRow(label, path string) {
+	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+			ui.Text(label).Style(fieldLabelSt)
+			ui.Text(path).Style(metaSt)
+		})
+		ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+			mygo.Clipboard.WriteText(path)
+			a.status.Set("Copied " + label)
+		}).Children(func() { ui.Text("Copy") })
+		ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+			_ = mygo.Shell.OpenPath(path)
+		}).Children(func() { ui.Text("Open") })
+	})
+}
+
+func splitCSV(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func slugify(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	s = slugStripRe.ReplaceAllString(s, "-")
+	s = strings.Trim(s, "-_")
+	if s == "" {
+		return "service"
+	}
+	if len(s) > 32 {
+		s = s[:32]
+	}
+	return s
+}

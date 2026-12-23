@@ -8,14 +8,16 @@ import (
 	"strings"
 )
 
-// Spec describes one service container instance for the MVP spike.
+// Spec describes one service container instance.
 type Spec struct {
-	ID         string
-	Name       string
-	URL        string
-	UserAgent  string
-	Options    map[string]string
-	InAppHosts []string
+	ID          string
+	Name        string
+	URL         string
+	UserAgent   string
+	Options     map[string]string
+	InAppHosts  []string
+	Disabled    bool
+	ModDisabled bool
 }
 
 // InAppAllowed reports whether rawURL should navigate inside this service's

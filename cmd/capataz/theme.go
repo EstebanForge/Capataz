@@ -238,13 +238,6 @@ var (
 		s.Radius(4),
 		s.Background(s.Palette.Success),
 	)
-	settingsRootSt = s.Of(
-		s.Padding(20, 24),
-		s.Gap(12),
-		s.Width(s.Fill),
-		s.Height(s.Fill),
-		s.Background(s.Palette.Background),
-	)
 	settingsCardSt = s.Of(
 		s.Padding(12, 14),
 		s.Gap(6),

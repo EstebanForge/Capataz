@@ -7,11 +7,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // AppConfig holds general settings for the whole app.
 type AppConfig struct {
-	UserAgent string `json:"user_agent,omitempty"`
+	UserAgent  string   `json:"user_agent,omitempty"`
+	GlobalMods []string `json:"global_mods,omitempty"`
 }
 
 // AppConfigPath returns the per-user general app configuration path.
@@ -25,11 +27,16 @@ func AppConfigPath() (string, error) {
 
 // LoadAppConfig returns the general app configuration, or defaults when absent.
 func LoadAppConfig() (AppConfig, error) {
-	cfg := AppConfig{}
 	path, err := AppConfigPath()
 	if err != nil {
-		return cfg, err
+		return AppConfig{}, err
 	}
+	return LoadAppConfigFrom(path)
+}
+
+// LoadAppConfigFrom reads app configuration from path, returning defaults when absent.
+func LoadAppConfigFrom(path string) (AppConfig, error) {
+	var cfg AppConfig
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return cfg, nil
@@ -41,6 +48,25 @@ func LoadAppConfig() (AppConfig, error) {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
+}
+
+// SaveAppConfig persists the general app configuration to config.json.
+func SaveAppConfig(cfg AppConfig) error {
+	path, err := AppConfigPath()
+	if err != nil {
+		return err
+	}
+	return SaveAppConfigTo(path, cfg)
+}
+
+// SaveAppConfigTo atomically writes cfg as indented JSON to path.
+func SaveAppConfigTo(path string, cfg AppConfig) error {
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return writeFileAtomic(path, data)
 }
 
 // EffectiveUserAgent returns the app default user agent, or the Safari default.
@@ -56,11 +82,14 @@ type fileConfig struct {
 }
 
 type serviceOverride struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	UserAgent string            `json:"user_agent,omitempty"`
-	Options   map[string]string `json:"options,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	UserAgent  string            `json:"user_agent,omitempty"`
+	Options    map[string]string `json:"options,omitempty"`
+	InAppHosts []string          `json:"in_app_hosts,omitempty"`
+	Enabled    *bool             `json:"enabled,omitempty"`
+	ModEnabled *bool             `json:"mod_enabled,omitempty"`
 }
 
 // ConfigPath returns the per-user service configuration file path.
@@ -81,48 +110,164 @@ func Load() ([]Spec, error) {
 	return LoadFrom(path)
 }
 
-// LoadFrom returns the built-in services merged with overrides from path.
-// A missing file is not an error.
+// LoadFrom returns the built-in services merged with overrides and custom
+// services from path. A missing file is not an error.
 func LoadFrom(path string) ([]Spec, error) {
-	specs := Default()
+	defaults := Default()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return specs, nil
+		return defaults, nil
 	}
 	if err != nil {
-		return specs, err
+		return defaults, err
 	}
 	var cfg fileConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return specs, fmt.Errorf("%s: %w", path, err)
+		return defaults, fmt.Errorf("%s: %w", path, err)
 	}
 
-	byID := make(map[string]int, len(specs))
-	for i := range specs {
-		byID[specs[i].ID] = i
+	byID := make(map[string]Spec, len(defaults))
+	for _, spec := range defaults {
+		byID[spec.ID] = spec
 	}
+
+	seen := make(map[string]struct{}, len(cfg.Services))
+	out := make([]Spec, 0, max(len(defaults), len(cfg.Services)))
+
 	for _, o := range cfg.Services {
-		i, ok := byID[o.ID]
-		if !ok {
-			return specs, fmt.Errorf("%s: unknown service %q", path, o.ID)
+		id := strings.TrimSpace(o.ID)
+		if id == "" {
+			return defaults, fmt.Errorf("%s: service entry missing id", path)
+		}
+		base, known := byID[id]
+		if !known {
+			if strings.TrimSpace(o.URL) == "" {
+				return defaults, fmt.Errorf("%s: unknown service %q", path, id)
+			}
+			base = Spec{ID: id, Name: id}
 		}
 		if o.Name != "" {
-			specs[i].Name = o.Name
+			base.Name = o.Name
 		}
 		if o.URL != "" {
-			specs[i].URL = o.URL
+			base.URL = o.URL
 		}
 		if o.UserAgent != "" {
-			specs[i].UserAgent = o.UserAgent
+			base.UserAgent = o.UserAgent
 		}
 		if len(o.Options) > 0 {
-			if specs[i].Options == nil {
-				specs[i].Options = make(map[string]string, len(o.Options))
+			opts := make(map[string]string, len(base.Options)+len(o.Options))
+			for k, v := range base.Options {
+				opts[k] = v
 			}
 			for k, v := range o.Options {
-				specs[i].Options[k] = v
+				opts[k] = v
 			}
+			base.Options = opts
+		}
+		if o.InAppHosts != nil {
+			hosts := make([]string, len(o.InAppHosts))
+			copy(hosts, o.InAppHosts)
+			base.InAppHosts = hosts
+		}
+		if o.Enabled != nil {
+			base.Disabled = !*o.Enabled
+		}
+		if o.ModEnabled != nil {
+			base.ModDisabled = !*o.ModEnabled
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, base)
+	}
+
+	// Keep built-in services that were not explicitly overridden.
+	for _, spec := range defaults {
+		if _, ok := seen[spec.ID]; !ok {
+			out = append(out, spec)
 		}
 	}
-	return specs, nil
+	return out, nil
+}
+
+// Save persists specs in order to services.json.
+func Save(specs []Spec) error {
+	path, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	return SaveTo(path, specs)
+}
+
+// SaveTo atomically writes specs as indented JSON to path.
+func SaveTo(path string, specs []Spec) error {
+	cfg := fileConfig{Services: make([]serviceOverride, 0, len(specs))}
+	for _, spec := range specs {
+		id := strings.TrimSpace(spec.ID)
+		if id == "" {
+			continue
+		}
+		enabled := !spec.Disabled
+		modEnabled := !spec.ModDisabled
+		o := serviceOverride{
+			ID:         id,
+			Name:       strings.TrimSpace(spec.Name),
+			URL:        strings.TrimSpace(spec.URL),
+			UserAgent:  strings.TrimSpace(spec.UserAgent),
+			Enabled:    &enabled,
+			ModEnabled: &modEnabled,
+		}
+		if len(spec.Options) > 0 {
+			o.Options = make(map[string]string, len(spec.Options))
+			for k, v := range spec.Options {
+				o.Options[k] = v
+			}
+		}
+		if len(spec.InAppHosts) > 0 {
+			o.InAppHosts = make([]string, len(spec.InAppHosts))
+			copy(o.InAppHosts, spec.InAppHosts)
+		}
+		cfg.Services = append(cfg.Services, o)
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return writeFileAtomic(path, data)
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		cleanup()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }

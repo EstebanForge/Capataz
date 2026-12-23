@@ -14,11 +14,25 @@ type Spec struct {
 	Name      string
 	URL       string
 	UserAgent string
+	Options   map[string]string
 }
 
 // SessionName returns the persistent MyGo session identifier for this service.
 func (s Spec) SessionName() string {
 	return "svc-" + s.ID
+}
+
+// ResolvedURL substitutes service options into the URL template.
+// It returns an empty string while a placeholder is unresolved.
+func (s Spec) ResolvedURL() string {
+	u := s.URL
+	for k, v := range s.Options {
+		u = strings.ReplaceAll(u, "{{"+k+"}}", v)
+	}
+	if strings.Contains(u, "{{") {
+		return ""
+	}
+	return u
 }
 
 // EffectiveUserAgent returns the spec's user agent or the Safari default.
@@ -32,7 +46,7 @@ func (s Spec) EffectiveUserAgent() string {
 // SafariMacUserAgent is the Safari 27.3 user agent reported on macOS.
 const SafariMacUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
 
-// Default returns the six spike target services.
+// Default returns the built-in service templates.
 func Default() []Spec {
 	return []Spec{
 		{
@@ -63,7 +77,7 @@ func Default() []Spec {
 		{
 			ID:   "harvest",
 			Name: "Harvest",
-			URL:  "https://app.getharvest.com/",
+			URL:  "https://{{workspace}}.harvestapp.com/",
 		},
 	}
 }

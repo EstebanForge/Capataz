@@ -5,7 +5,7 @@
 
 ## What Capataz is
 
-A desktop container for web services, built with MyGo. Native shell, embedded system webviews, one isolated session per service, and a recipe model for userscripts and CSS. The first services are Gmail, WhatsApp, Gmail 2, Slack, Asana + Harvest, and Harvest.
+A desktop container for web services, built with MyGo. Native shell, embedded system webviews, one isolated session per service, and a recipe model for userscripts and CSS. The first services are Gmail, WhatsApp, a second Gmail account, Slack, Asana + Harvest, and Harvest.
 
 Decisions live in [ADR 0001](../adr/0001-framework-mygo.md) and [ADR 0002](../adr/0002-recipe-userscript-model.md).
 

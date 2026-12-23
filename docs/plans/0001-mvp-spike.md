@@ -7,7 +7,7 @@
 
 Prove the MyGo architecture with the six services before building the full app.
 
-Services: Gmail, WhatsApp, Gmail 2, Slack, Asana + Harvest, Harvest.
+Services: Gmail, WhatsApp, a second Gmail account, Slack, Asana + Harvest, Harvest.
 
 ## Steps
 
@@ -42,6 +42,7 @@ Done on Linux (Fedora 44, Go 1.27.5, WebKitGTK 2.54.2, GTK 3.24.52) with `github
 ### Findings from the Linux run
 
 - Session isolation on Linux writes separate mode `0700` directories under `~/.config/Capataz/Sessions/<uuid-v8>/` (each with `cookies.sqlite`) and `~/.cache/Capataz/Sessions/<uuid-v8>/`.
+- Per-service options come from `services.json` in the user config directory; see [configuration](../configuration.md).
 - Window state persisted to `~/.config/Capataz/window-state.json`.
 - Default WebKitGTK 2.54.2 user agent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/60.5 Safari/605.1.15`.
 - `Page.ProcessID()` and `Page.GPUProcessID()` return `0` on Linux (`internal/linux/window_web.go` stubs them in `v1.0.0-beta.15`), so the in-app meter shows `App RAM` on Linux instead of per-service RSS. `ps` measured ~162 MB for `capataz`, ~99 MB for `WebKitNetworkPr`, and ~610 MB across three `WebKitWebProces` processes (~871 MB total for Gmail + WhatsApp before login).

@@ -62,8 +62,7 @@ var (
 	statusBarSt = s.Of(s.Padding(4, 12), s.Gap(12), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
 )
 
-func newSpikeApp() *spikeApp {
-	specs := services.Default()
+func newSpikeApp(specs []services.Spec) *spikeApp {
 	entries := make([]*serviceEntry, 0, len(specs))
 	byID := make(map[string]*serviceEntry, len(specs))
 	for _, spec := range specs {
@@ -71,7 +70,7 @@ func newSpikeApp() *spikeApp {
 			spec:      spec,
 			session:   mygo.NewSession(spec.SessionName()),
 			title:     ui.NewSignal(spec.Name),
-			url:       ui.NewSignal(spec.URL),
+			url:       ui.NewSignal(spec.ResolvedURL()),
 			unread:    ui.NewSignal(0),
 			suspended: ui.NewSignal(false),
 			muted:     ui.NewSignal(false),
@@ -111,8 +110,16 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 	}
 	a.mu.Unlock()
 
+	url := e.spec.ResolvedURL()
+	if url == "" {
+		msg := fmt.Sprintf("%s needs service options in services.json", e.spec.Name)
+		log.Printf("service=%s event=missing_options", e.spec.ID)
+		a.status.Set(msg)
+		return
+	}
+
 	view, err := a.win.NewWebView(mygo.WebViewOptions{
-		URL: e.spec.URL,
+		URL: url,
 		Page: mygo.PageOptions{
 			Session:              e.session,
 			UserAgent:            e.spec.EffectiveUserAgent(),
@@ -141,7 +148,7 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		return out
 	})
 	a.status.Set(fmt.Sprintf("Loaded %s (session %s)", e.spec.Name, e.spec.SessionName()))
-	log.Printf("service=%s session=%s event=loaded url=%s", e.spec.ID, e.spec.SessionName(), e.spec.URL)
+	log.Printf("service=%s session=%s event=loaded url=%s", e.spec.ID, e.spec.SessionName(), url)
 	a.refreshMemory()
 }
 
@@ -531,7 +538,14 @@ func main() {
 	if os.Getenv("CAPATAZ_THEME") == "dark" {
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	}
-	app := newSpikeApp()
+	specs, cfgErr := services.Load()
+	if cfgErr != nil {
+		log.Printf("services config: %v", cfgErr)
+	}
+	app := newSpikeApp(specs)
+	if cfgErr != nil {
+		app.status.Set("Config error: " + cfgErr.Error())
+	}
 
 	mygo.App.WhenReady(func() {
 		if !mygo.WebViewAvailable() {

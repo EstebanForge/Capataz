@@ -1,6 +1,8 @@
 package services
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -25,6 +27,64 @@ func TestDefaultServices(t *testing.T) {
 		if got := svc.EffectiveUserAgent(); got != SafariMacUserAgent {
 			t.Fatalf("%s user agent = %q, want %q", svc.ID, got, SafariMacUserAgent)
 		}
+		if svc.ID == "harvest" && svc.ResolvedURL() != "" {
+			t.Fatalf("harvest url without workspace = %q, want empty", svc.ResolvedURL())
+		}
+	}
+}
+
+func TestResolvedURL(t *testing.T) {
+	spec := Spec{URL: "https://{{workspace}}.harvestapp.com/", Options: map[string]string{"workspace": "acme"}}
+	if got := spec.ResolvedURL(); got != "https://acme.harvestapp.com/" {
+		t.Fatalf("ResolvedURL() = %q", got)
+	}
+	missing := Spec{URL: "https://{{workspace}}.harvestapp.com/"}
+	if got := missing.ResolvedURL(); got != "" {
+		t.Fatalf("ResolvedURL() without workspace = %q, want empty", got)
+	}
+}
+
+func TestLoadFrom(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	data := `{"services":[{"id":"harvest","name":"Harvest Time","options":{"workspace":"acme"}},{"id":"slack","url":"https://acme.slack.com/"}]}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	byID := make(map[string]Spec, len(specs))
+	for _, svc := range specs {
+		byID[svc.ID] = svc
+	}
+	if got := byID["harvest"]; got.Name != "Harvest Time" || got.ResolvedURL() != "https://acme.harvestapp.com/" {
+		t.Fatalf("harvest override = %+v, url %q", got, got.ResolvedURL())
+	}
+	if got := byID["slack"].ResolvedURL(); got != "https://acme.slack.com/" {
+		t.Fatalf("slack url = %q", got)
+	}
+}
+
+func TestLoadFromMissingFile(t *testing.T) {
+	specs, err := LoadFrom(filepath.Join(t.TempDir(), "missing.json"))
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != len(Default()) {
+		t.Fatalf("got %d services, want %d", len(specs), len(Default()))
+	}
+}
+
+func TestLoadFromUnknownService(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	if err := os.WriteFile(path, []byte(`{"services":[{"id":"nope"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFrom(path); err == nil {
+		t.Fatal("LoadFrom() error = nil, want unknown service error")
 	}
 }
 

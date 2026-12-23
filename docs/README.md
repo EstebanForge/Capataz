@@ -7,6 +7,7 @@ Capataz is a codename. It is a desktop container for web services (Gmail, WhatsA
 - `adr/`: architecture decision records. One file per decision, numbered, never edited after acceptance except for status.
 - `plans/`: implementation plans and spike checklists. Start at [plans/0000-roadmap.md](plans/0000-roadmap.md).
 - `designs/`: design notes for features that need more than an ADR.
+- [configuration.md](configuration.md): per-service `services.json` options.
 
 ## Conventions
 

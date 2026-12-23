@@ -398,7 +398,7 @@ func (a *spikeApp) view() {
 			}
 
 			ui.Spacer()
-			ui.Button("Load all 5").OnClick(a.loadAll)
+			ui.Button(fmt.Sprintf("Load all %d", len(a.entries))).OnClick(a.loadAll)
 			ui.Button("Refresh RAM").OnClick(a.refreshMemory)
 		})
 

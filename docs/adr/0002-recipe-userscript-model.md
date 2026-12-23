@@ -24,5 +24,5 @@ A recipe is a directory with a manifest, userscripts, and CSS.
 
 - Secrets never enter page JS. Harvest tokens stay in Go storage.
 - CSP and CORS do not affect recipe HTTP calls.
-- Recipes from Ferdium need a port, not a copy. The port is small for the current five services.
+- Recipes from Ferdium need a port, not a copy. The port is small for the current six services.
 - A recipe that needs a capability not in the bridge needs a new bridge method and an allowlist entry.

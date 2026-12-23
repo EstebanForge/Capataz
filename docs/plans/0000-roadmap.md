@@ -5,7 +5,7 @@
 
 ## What Capataz is
 
-A desktop container for web services, built with MyGo. Native shell, embedded system webviews, one isolated session per service, and a recipe model for userscripts and CSS. The first services are Gmail, WhatsApp Web, Slack, Asana, and Asana + Harvest.
+A desktop container for web services, built with MyGo. Native shell, embedded system webviews, one isolated session per service, and a recipe model for userscripts and CSS. The first services are Gmail, WhatsApp, Gmail 2, Slack, Asana + Harvest, and Harvest.
 
 Decisions live in [ADR 0001](../adr/0001-framework-mygo.md) and [ADR 0002](../adr/0002-recipe-userscript-model.md).
 
@@ -20,9 +20,9 @@ Decisions live in [ADR 0001](../adr/0001-framework-mygo.md) and [ADR 0002](../ad
 | Phase | State | Gate |
 |---|---|---|
 | 0. Foundations | Done | Docs structure and ADRs accepted |
-| 1. MVP spike | Active | Five services log in and persist on macOS, Windows, and Linux; Asana + Harvest runs on the bridge |
+| 1. MVP spike | Active | Six services log in and persist on macOS, Windows, and Linux; Asana + Harvest runs on the bridge |
 | 2. Core shell | Pending | Add, edit, remove, and switch services; state survives switch and restart |
-| 3. Recipe system | Pending | All five services run from recipes; the Harvest recipe needs no Ferdium code |
+| 3. Recipe system | Pending | All six services run from recipes; the Harvest recipe needs no Ferdium code |
 | 4. Service behavior | Pending | Daily driver for one week on one OS, then the other two |
 | 5. Packaging and release | Pending | Install and signed update on a clean machine per OS |
 | 6. Hardening | Pending | No open security, data-loss, or crash issues |

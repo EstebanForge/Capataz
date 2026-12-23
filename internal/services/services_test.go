@@ -6,8 +6,8 @@ import (
 
 func TestDefaultServices(t *testing.T) {
 	list := Default()
-	if len(list) != 5 {
-		t.Fatalf("got %d services, want 5", len(list))
+	if len(list) != 6 {
+		t.Fatalf("got %d services, want 6", len(list))
 	}
 
 	seenID := make(map[string]bool, len(list))

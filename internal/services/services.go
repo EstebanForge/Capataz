@@ -12,7 +12,6 @@ import (
 type Spec struct {
 	ID        string
 	Name      string
-	Short     string
 	URL       string
 	UserAgent string
 }
@@ -22,38 +21,38 @@ func (s Spec) SessionName() string {
 	return "svc-" + s.ID
 }
 
-// Default returns the five spike target services.
+// Default returns the six spike target services.
 func Default() []Spec {
 	return []Spec{
 		{
-			ID:    "gmail",
-			Name:  "Gmail",
-			Short: "GM",
-			URL:   "https://mail.google.com/",
+			ID:   "gmail",
+			Name: "Gmail",
+			URL:  "https://mail.google.com/",
 		},
 		{
-			ID:    "whatsapp",
-			Name:  "WhatsApp Web",
-			Short: "WA",
-			URL:   "https://web.whatsapp.com/",
+			ID:   "whatsapp",
+			Name: "WhatsApp",
+			URL:  "https://web.whatsapp.com/",
 		},
 		{
-			ID:    "slack",
-			Name:  "Slack",
-			Short: "SL",
-			URL:   "https://app.slack.com/client",
+			ID:   "gmail-2",
+			Name: "Gmail 2",
+			URL:  "https://mail.google.com/",
 		},
 		{
-			ID:    "asana",
-			Name:  "Asana",
-			Short: "AS",
-			URL:   "https://app.asana.com/",
+			ID:   "slack",
+			Name: "Slack",
+			URL:  "https://app.slack.com/client",
 		},
 		{
-			ID:    "asana-harvest",
-			Name:  "Asana + Harvest",
-			Short: "AH",
-			URL:   "https://app.asana.com/",
+			ID:   "asana-harvest",
+			Name: "Asana + Harvest",
+			URL:  "https://app.asana.com/",
+		},
+		{
+			ID:   "harvest",
+			Name: "Harvest",
+			URL:  "https://app.getharvest.com/",
 		},
 	}
 }

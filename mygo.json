@@ -1,0 +1,22 @@
+{
+  "name": "Capataz",
+  "slug": "capataz",
+  "identifier": "xyz.actitud.capataz",
+  "version": "20261223.1",
+  "main": "./cmd/capataz",
+  "publisher": "EstebanForge",
+  "copyright": "\u00a9 2026 EstebanForge",
+  "license": "MIT OR Apache-2.0",
+  "macos": {
+    "signCommand": "scripts/sign-macos.sh %1",
+    "infoPlist": {
+      "NSCameraUsageDescription": "Capataz needs the camera for services that scan QR codes or make video calls.",
+      "NSMicrophoneUsageDescription": "Capataz needs the microphone for calls in web services."
+    }
+  },
+  "updates": {
+    "publicKey": "09Xt9DXo6VZv1xjuygWNig8ql9brGCexs6wqRqBcEYM=",
+    "github": "EstebanForge/Capataz",
+    "privateKey": "~/.config/mygo/update-keys/mygo-update.key"
+  }
+}

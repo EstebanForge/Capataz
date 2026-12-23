@@ -12,6 +12,15 @@ build:
 run: build
     ./{{binary}}
 
+bump:
+    ./scripts/version-bump.sh
+
+mygo-build:
+    go tool mygo build
+
+release:
+    ./scripts/release.sh
+
 fmt:
     gofmt -w .
 

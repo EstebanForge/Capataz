@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
@@ -489,6 +490,7 @@ func (a *spikeApp) sidebar() {
 			ui.Spacer()
 			ui.Button(fmt.Sprintf("Load all %d", len(a.entries))).OnClick(a.loadAll)
 			ui.Button("Refresh RAM").OnClick(a.refreshMemory)
+			ui.Button("Check for Updates").OnClick(updater.CheckForUpdates)
 		})
 	})
 }
@@ -591,6 +593,13 @@ func (a *spikeApp) setupTray() {
 		},
 		{Type: mygo.MenuItemSeparator},
 		{
+			Label: "Check for Updates…",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				updater.CheckForUpdates()
+			},
+		},
+		{Type: mygo.MenuItemSeparator},
+		{
 			Label: "Quit",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				mygo.App.Quit()
@@ -623,6 +632,7 @@ func (a *spikeApp) setupTray() {
 
 func main() {
 	mygo.App.SetName("Capataz")
+	mygo.Use(updater.Plugin)
 	specs, cfgErr := services.Load()
 	if cfgErr != nil {
 		log.Printf("services config: %v", cfgErr)

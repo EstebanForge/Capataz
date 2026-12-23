@@ -10,11 +10,34 @@ import (
 
 // Spec describes one service container instance for the MVP spike.
 type Spec struct {
-	ID        string
-	Name      string
-	URL       string
-	UserAgent string
-	Options   map[string]string
+	ID         string
+	Name       string
+	URL        string
+	UserAgent  string
+	Options    map[string]string
+	InAppHosts []string
+}
+
+// InAppAllowed reports whether rawURL should navigate inside this service's
+// webview instead of opening in the default OS browser.
+func (s Spec) InAppAllowed(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return false
+	}
+	if svcURL, err := url.Parse(s.ResolvedURL()); err == nil && strings.ToLower(svcURL.Hostname()) == host {
+		return true
+	}
+	for _, h := range s.InAppHosts {
+		if strings.ToLower(strings.TrimSpace(h)) == host {
+			return true
+		}
+	}
+	return false
 }
 
 // SessionName returns the persistent MyGo session identifier for this service.
@@ -54,9 +77,10 @@ const SafariMacUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Appl
 func Default() []Spec {
 	return []Spec{
 		{
-			ID:   "gmail",
-			Name: "Gmail",
-			URL:  "https://mail.google.com/",
+			ID:         "gmail",
+			Name:       "Gmail",
+			URL:        "https://mail.google.com/",
+			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
 		},
 		{
 			ID:   "whatsapp",
@@ -64,9 +88,10 @@ func Default() []Spec {
 			URL:  "https://web.whatsapp.com/",
 		},
 		{
-			ID:   "gmail-2",
-			Name: "Gmail 2",
-			URL:  "https://mail.google.com/",
+			ID:         "gmail-2",
+			Name:       "Gmail 2",
+			URL:        "https://mail.google.com/",
+			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
 		},
 		{
 			ID:   "slack",

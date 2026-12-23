@@ -22,6 +22,7 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
   "preload": ["main.js"],
   "css": ["style.css"],
   "hosts": ["api.harvestapp.com"],
+  "popup_hosts": ["platform.harvestapp.com", "id.getharvest.com"],
   "secrets": ["harvest_account_id", "harvest_token"],
   "inject_secrets": {
     "api.harvestapp.com": {
@@ -42,6 +43,7 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
 | `preload` | Relative JS paths injected in order inside an isolated closure |
 | `css` | Relative CSS paths injected as `<style>` elements |
 | `hosts` | Exact HTTPS hostnames the mod may call through `capataz.http` (no wildcards, ports, or paths) |
+| `popup_hosts` | Exact HTTPS hostnames whose `window.open` / `target="_blank"` popups open in-app sharing the service's **Session** and `window.opener` |
 | `secrets` | Secret key names stored by Go in `secrets/<id>.json` (`0600`) |
 | `inject_secrets` | Per-host outbound header templates where Go substitutes `{{secret_name}}` |
 

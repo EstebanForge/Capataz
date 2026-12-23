@@ -270,3 +270,23 @@ func TestLoadAppConfigOverrides(t *testing.T) {
 		t.Fatalf("service override user agent = %q", got)
 	}
 }
+
+func TestSpecInAppAllowed(t *testing.T) {
+	spec := Spec{
+		ID:         "gmail-2",
+		URL:        "https://mail.google.com/",
+		InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
+	}
+	if !spec.InAppAllowed("https://accounts.google.com/AccountChooser") {
+		t.Fatalf("expected accounts.google.com to stay in app")
+	}
+	if !spec.InAppAllowed("https://mail.google.com/mail/u/0/") {
+		t.Fatalf("expected service host to stay in app")
+	}
+	if spec.InAppAllowed("http://accounts.google.com/signin") {
+		t.Fatalf("expected http scheme to be rejected")
+	}
+	if spec.InAppAllowed("https://github.com/EstebanForge/Capataz") {
+		t.Fatalf("expected external host to open in OS browser")
+	}
+}

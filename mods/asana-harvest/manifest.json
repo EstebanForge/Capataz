@@ -5,6 +5,7 @@
   "preload": ["main.js"],
   "css": ["style.css"],
   "hosts": ["api.harvestapp.com"],
+  "popup_hosts": ["platform.harvestapp.com", "id.getharvest.com"],
   "secrets": ["harvest_account_id", "harvest_token"],
   "inject_secrets": {
     "api.harvestapp.com": {

@@ -138,6 +138,37 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		a.bridge.RegisterPage(page, mod)
 		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
 	}
+	m := mod
+	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
+		if m != nil && m.PopupAllowed(req.URL) {
+			w, h := req.Width, req.Height
+			if w <= 0 {
+				w = 560
+			}
+			if h <= 0 {
+				h = 720
+			}
+			return &mygo.WindowOptions{
+				Parent: a.win,
+				Title:  e.spec.Name,
+				Width:  w,
+				Height: h,
+			}
+		}
+		if e.spec.InAppAllowed(req.URL) {
+			target := req.URL
+			mygo.RunOnMain(func() {
+				if err := page.LoadURL(target); err != nil {
+					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", e.spec.ID, target, err)
+				}
+			})
+			return nil
+		}
+		if u, parseErr := neturl.Parse(req.URL); parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && req.UserInitiated {
+			go func(target string) { _ = mygo.Shell.OpenExternal(target) }(req.URL)
+		}
+		return nil
+	})
 	a.wirePage(e, page)
 
 	a.mu.Lock()

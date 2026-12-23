@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,18 +27,20 @@ type Manifest struct {
 	Preload       []string                   `json:"preload,omitempty"`
 	CSS           []string                   `json:"css,omitempty"`
 	Hosts         []string                   `json:"hosts,omitempty"`
+	PopupHosts    []string                   `json:"popup_hosts,omitempty"`
 	Secrets       []string                   `json:"secrets,omitempty"`
 	InjectSecrets map[string]SecretInjection `json:"inject_secrets,omitempty"`
 }
 
 // Mod is a validated mod loaded from disk.
 type Mod struct {
-	Manifest Manifest
-	Dir      string
-	Scripts  []string
-	Styles   []string
-	allowed  map[string]struct{}
-	secrets  map[string]struct{}
+	Manifest   Manifest
+	Dir        string
+	Scripts    []string
+	Styles     []string
+	allowed    map[string]struct{}
+	popupHosts map[string]struct{}
+	secrets    map[string]struct{}
 }
 
 // BaseDir returns the per-user mods directory.
@@ -109,6 +112,16 @@ func LoadFromDir(dir string) (*Mod, error) {
 		allowed[h] = struct{}{}
 	}
 
+	popupHosts := make(map[string]struct{}, len(m.PopupHosts))
+	for i, raw := range m.PopupHosts {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if err := validateHost(h); err != nil {
+			return nil, fmt.Errorf("mods: popup_host %q: %w", raw, err)
+		}
+		m.PopupHosts[i] = h
+		popupHosts[h] = struct{}{}
+	}
+
 	secrets := make(map[string]struct{}, len(m.Secrets))
 	for _, name := range m.Secrets {
 		if !validNameRe.MatchString(name) {
@@ -137,12 +150,13 @@ func LoadFromDir(dir string) (*Mod, error) {
 	}
 
 	return &Mod{
-		Manifest: m,
-		Dir:      realDir,
-		Scripts:  scripts,
-		Styles:   styles,
-		allowed:  allowed,
-		secrets:  secrets,
+		Manifest:   m,
+		Dir:        realDir,
+		Scripts:    scripts,
+		Styles:     styles,
+		allowed:    allowed,
+		popupHosts: popupHosts,
+		secrets:    secrets,
 	}, nil
 }
 
@@ -152,6 +166,19 @@ func (r *Mod) HostAllowed(host string) bool {
 		return false
 	}
 	_, ok := r.allowed[strings.ToLower(strings.TrimSpace(host))]
+	return ok
+}
+
+// PopupAllowed reports whether rawURL may open in an in-app popup window.
+func (r *Mod) PopupAllowed(rawURL string) bool {
+	if r == nil || len(r.popupHosts) == 0 {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	_, ok := r.popupHosts[strings.ToLower(u.Hostname())]
 	return ok
 }
 

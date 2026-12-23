@@ -30,6 +30,7 @@ func TestLoadFromDirValid(t *testing.T) {
 		"preload": ["main.js"],
 		"css": ["style.css"],
 		"hosts": ["API.HarvestApp.com"],
+		"popup_hosts": ["ID.GetHarvest.com"],
 		"secrets": ["harvest_account_id", "harvest_token"],
 		"inject_secrets": {
 			"API.HarvestApp.com": {
@@ -55,6 +56,15 @@ func TestLoadFromDirValid(t *testing.T) {
 	}
 	if !r.SecretAllowed("harvest_token") || r.SecretAllowed("other") {
 		t.Fatalf("unexpected secret allowlist behavior")
+	}
+	if !r.PopupAllowed("https://id.getharvest.com/oauth2/authorize") {
+		t.Fatalf("expected https popup host to be allowed")
+	}
+	if r.PopupAllowed("http://id.getharvest.com/oauth2/authorize") {
+		t.Fatalf("expected http popup host to be rejected")
+	}
+	if r.PopupAllowed("https://evil.example/login") {
+		t.Fatalf("expected unlisted popup host to be rejected")
 	}
 
 	preload := r.BuildPreloadScript()
@@ -85,6 +95,14 @@ func TestLoadFromDirRejectsUnsafeManifest(t *testing.T) {
 		{
 			name:     "wildcard host",
 			manifest: `{"id":"ok","name":"Bad","hosts":["*.example.com"]}`,
+		},
+		{
+			name:     "wildcard popup host",
+			manifest: `{"id":"ok","name":"Bad","popup_hosts":["*.example.com"]}`,
+		},
+		{
+			name:     "popup host with scheme",
+			manifest: `{"id":"ok","name":"Bad","popup_hosts":["https://id.example.com"]}`,
 		},
 		{
 			name:     "host with scheme",

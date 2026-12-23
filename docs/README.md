@@ -1,6 +1,6 @@
 # Capataz docs
 
-Capataz is a codename. It is a desktop container for web services (Gmail, WhatsApp, Slack, Asana, Harvest) built with MyGo.
+Capataz is a desktop container for web services (Gmail, WhatsApp, Slack, Asana, Harvest) built with MyGo.
 
 ## Layout
 

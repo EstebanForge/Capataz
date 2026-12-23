@@ -68,4 +68,3 @@ Decisions live in [ADR 0001](../adr/0001-framework-mygo.md) and [ADR 0002](../ad
 - Recipe API versioning.
 - Built-in service presets or recipes only.
 - Update channel and signing keys.
-- Final product name; Capataz is a codename.

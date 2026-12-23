@@ -11,9 +11,8 @@ import (
 
 // AppConfig holds general settings for the whole app.
 type AppConfig struct {
-	Theme            string `json:"theme,omitempty"`
-	SidebarCollapsed *bool  `json:"sidebar_collapsed,omitempty"`
-	UserAgent        string `json:"user_agent,omitempty"`
+	Theme     string `json:"theme,omitempty"`
+	UserAgent string `json:"user_agent,omitempty"`
 }
 
 // AppConfigPath returns the per-user general app configuration path.
@@ -56,14 +55,6 @@ func (c AppConfig) ThemeValue() string {
 		return "system"
 	}
 	return c.Theme
-}
-
-// SidebarCollapsedValue returns the configured sidebar default (true when unset).
-func (c AppConfig) SidebarCollapsedValue() bool {
-	if c.SidebarCollapsed == nil {
-		return true
-	}
-	return *c.SidebarCollapsed
 }
 
 // EffectiveUserAgent returns the app default user agent, or the Safari default.

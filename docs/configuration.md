@@ -18,7 +18,6 @@ Missing files and missing fields use defaults.
 ```json
 {
   "theme": "system",
-  "sidebar_collapsed": true,
   "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
 }
 ```
@@ -26,7 +25,6 @@ Missing files and missing fields use defaults.
 | Key | Values | Default |
 |---|---|---|
 | `theme` | `system`, `light`, `dark` | `system` |
-| `sidebar_collapsed` | `true` shows icons only, `false` shows names | `true` |
 | `user_agent` | string | Safari 27.3 macOS user agent |
 
 `CAPATAZ_THEME` overrides `theme` for a single launch.

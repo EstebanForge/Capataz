@@ -238,7 +238,7 @@ func TestLoadAppConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppConfig() error: %v", err)
 	}
-	if cfg.ThemeValue() != "system" || !cfg.SidebarCollapsedValue() || cfg.EffectiveUserAgent() != SafariMacUserAgent {
+	if cfg.ThemeValue() != "system" || cfg.EffectiveUserAgent() != SafariMacUserAgent {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 }
@@ -250,7 +250,7 @@ func TestLoadAppConfigOverrides(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	data := `{"theme":"dark","sidebar_collapsed":false,"user_agent":"Custom/1.0"}`
+	data := `{"theme":"dark","user_agent":"Custom/1.0"}`
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestLoadAppConfigOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppConfig() error: %v", err)
 	}
-	if cfg.ThemeValue() != "dark" || cfg.SidebarCollapsedValue() || cfg.EffectiveUserAgent() != "Custom/1.0" {
+	if cfg.ThemeValue() != "dark" || cfg.EffectiveUserAgent() != "Custom/1.0" {
 		t.Fatalf("overrides = %+v", cfg)
 	}
 	spec := Spec{}

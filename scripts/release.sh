@@ -10,6 +10,32 @@ echo "releasing Capataz $version"
 
 go tool mygo build -platform "$platforms"
 
+python3 - "$version" dist/*/update-*.json <<'PY'
+import json
+import sys
+from pathlib import Path
+
+version = sys.argv[1]
+for raw in sys.argv[2:]:
+    path = Path(raw)
+    data = json.loads(path.read_text())
+
+    def fix(value):
+        if isinstance(value, str):
+            return value.replace(f"/releases/download/v{version}/", f"/releases/download/{version}/")
+        if isinstance(value, list):
+            return [fix(v) for v in value]
+        if isinstance(value, dict):
+            return {k: fix(v) for k, v in value.items()}
+        return value
+
+    data = fix(data)
+    text = json.dumps(data, indent=2) + "\n"
+    if "/releases/download/v" in text:
+        raise SystemExit(f"manifest still has a v-prefixed tag: {path}")
+    path.write_text(text)
+PY
+
 files=()
 manifests=()
 shopt -s nullglob

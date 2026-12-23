@@ -1,0 +1,154 @@
+package services
+
+import (
+	"fmt"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Spec describes one service container instance for the MVP spike.
+type Spec struct {
+	ID        string
+	Name      string
+	Short     string
+	URL       string
+	UserAgent string
+}
+
+// SessionName returns the persistent MyGo session identifier for this service.
+func (s Spec) SessionName() string {
+	return "svc-" + s.ID
+}
+
+// Default returns the five spike target services.
+func Default() []Spec {
+	return []Spec{
+		{
+			ID:    "gmail",
+			Name:  "Gmail",
+			Short: "GM",
+			URL:   "https://mail.google.com/",
+		},
+		{
+			ID:    "whatsapp",
+			Name:  "WhatsApp Web",
+			Short: "WA",
+			URL:   "https://web.whatsapp.com/",
+		},
+		{
+			ID:    "slack",
+			Name:  "Slack",
+			Short: "SL",
+			URL:   "https://app.slack.com/client",
+		},
+		{
+			ID:    "asana",
+			Name:  "Asana",
+			Short: "AS",
+			URL:   "https://app.asana.com/",
+		},
+		{
+			ID:    "asana-harvest",
+			Name:  "Asana + Harvest",
+			Short: "AH",
+			URL:   "https://app.asana.com/",
+		},
+	}
+}
+
+var (
+	prefixBadgeRe = regexp.MustCompile(`^[\s•●·*!-]*[\(\[](\d{1,3})\+?[\)\]]`)
+	inboxBadgeRe  = regexp.MustCompile(`(?i)\b(?:inbox|my tasks)\s*\((\d{1,3})\+?\)`)
+)
+
+// ParseUnreadCount extracts an unread badge count from common web service titles.
+func ParseUnreadCount(title string) int {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return 0
+	}
+	if m := prefixBadgeRe.FindStringSubmatch(t); len(m) == 2 {
+		n, err := strconv.Atoi(m[1])
+		if err == nil && n > 0 {
+			return n
+		}
+		return 0
+	}
+	if m := inboxBadgeRe.FindStringSubmatch(t); len(m) == 2 {
+		n, err := strconv.Atoi(m[1])
+		if err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func parseVmRSSKB(status string) (int64, bool) {
+	for _, line := range strings.Split(status, "\n") {
+		if !strings.HasPrefix(line, "VmRSS:") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			return 0, false
+		}
+		kb, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil || kb < 0 {
+			return 0, false
+		}
+		return kb, true
+	}
+	return 0, false
+}
+
+// SumUniqueRSSKB totals resident memory in KiB across distinct positive PIDs.
+func SumUniqueRSSKB(pids []int) int64 {
+	return sumUniqueRSSKB(pids, ProcessRSSKB)
+}
+
+func sumUniqueRSSKB(pids []int, read func(int) (int64, bool)) int64 {
+	seen := make(map[int]struct{}, len(pids))
+	var total int64
+	for _, pid := range pids {
+		if pid <= 0 {
+			continue
+		}
+		if _, ok := seen[pid]; ok {
+			continue
+		}
+		seen[pid] = struct{}{}
+		if kb, ok := read(pid); ok {
+			total += kb
+		}
+	}
+	return total
+}
+
+// FormatMB rounds KiB to the nearest mebibyte for display.
+func FormatMB(kb int64) string {
+	if kb <= 0 {
+		return "0 MB"
+	}
+	mb := (kb + 512) / 1024
+	return fmt.Sprintf("%d MB", mb)
+}
+
+// ShortURL formats a URL for single-line status display by stripping queries when long.
+func ShortURL(raw string, maxLen int) string {
+	if raw == "" || maxLen <= 0 || len(raw) <= maxLen {
+		return raw
+	}
+	s := raw
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		s = u.Host + u.Path
+	}
+	if len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return s[:maxLen]
+	}
+	return s[:maxLen-3] + "..."
+}

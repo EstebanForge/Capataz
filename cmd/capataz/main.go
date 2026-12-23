@@ -475,7 +475,7 @@ func (a *spikeApp) sidebar() {
 			}
 		}, func() {
 			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				ui.Text("Capataz Spike").Style(titleSt)
+				ui.Text("Capataz").Style(titleSt)
 				ui.Spacer()
 				ui.Button("‹").Label("Show icons only").Tooltip("Show icons only").
 					OnClick(func() { a.collapsed.Set(true) })
@@ -654,7 +654,7 @@ func main() {
 			log.Fatal("system webview is not available")
 		}
 		app.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     "Capataz Spike",
+			Title:     "Capataz",
 			Width:     1280,
 			Height:    820,
 			MinWidth:  720,

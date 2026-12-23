@@ -528,6 +528,9 @@ func (a *spikeApp) setupTray() {
 
 func main() {
 	mygo.App.SetName("Capataz")
+	if os.Getenv("CAPATAZ_THEME") == "dark" {
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	}
 	app := newSpikeApp()
 
 	mygo.App.WhenReady(func() {

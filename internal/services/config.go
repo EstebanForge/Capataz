@@ -9,6 +9,71 @@ import (
 	"path/filepath"
 )
 
+// AppConfig holds general settings for the whole app.
+type AppConfig struct {
+	Theme            string `json:"theme,omitempty"`
+	SidebarCollapsed *bool  `json:"sidebar_collapsed,omitempty"`
+	UserAgent        string `json:"user_agent,omitempty"`
+}
+
+// AppConfigPath returns the per-user general app configuration path.
+func AppConfigPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "Capataz", "config.json"), nil
+}
+
+// LoadAppConfig returns the general app configuration, or defaults when absent.
+func LoadAppConfig() (AppConfig, error) {
+	cfg := AppConfig{}
+	path, err := AppConfigPath()
+	if err != nil {
+		return cfg, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return cfg, nil
+	}
+	if err != nil {
+		return cfg, err
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
+	}
+	switch cfg.Theme {
+	case "", "system", "light", "dark":
+	default:
+		return cfg, fmt.Errorf("%s: unknown theme %q", path, cfg.Theme)
+	}
+	return cfg, nil
+}
+
+// ThemeValue returns the configured theme or "system".
+func (c AppConfig) ThemeValue() string {
+	if c.Theme == "" {
+		return "system"
+	}
+	return c.Theme
+}
+
+// SidebarCollapsedValue returns the configured sidebar default (true when unset).
+func (c AppConfig) SidebarCollapsedValue() bool {
+	if c.SidebarCollapsed == nil {
+		return true
+	}
+	return *c.SidebarCollapsed
+}
+
+// EffectiveUserAgent returns the app default user agent, or the Safari default.
+func (c AppConfig) EffectiveUserAgent() string {
+	if c.UserAgent != "" {
+		return c.UserAgent
+	}
+	return SafariMacUserAgent
+}
+
 type fileConfig struct {
 	Services []serviceOverride `json:"services"`
 }

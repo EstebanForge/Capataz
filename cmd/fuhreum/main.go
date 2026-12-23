@@ -39,6 +39,7 @@ type spikeApp struct {
 	loaded    *ui.Signal[[]*serviceEntry]
 	activeID  *ui.Signal[string]
 	collapsed *ui.Signal[bool]
+	userAgent string
 	navigated *ui.Signal[int]
 	totalRAM  *ui.Signal[string]
 	ramLabel  *ui.Signal[string]
@@ -71,7 +72,7 @@ var (
 	statusBarSt        = s.Of(s.Padding(4, 12), s.Gap(12), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
 )
 
-func newSpikeApp(specs []services.Spec) *spikeApp {
+func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
 	entries := make([]*serviceEntry, 0, len(specs))
 	byID := make(map[string]*serviceEntry, len(specs))
 	for _, spec := range specs {
@@ -96,7 +97,8 @@ func newSpikeApp(specs []services.Spec) *spikeApp {
 		byID:      byID,
 		loaded:    ui.NewSignalFunc[[]*serviceEntry](nil, nil),
 		activeID:  ui.NewSignal(entries[0].spec.ID),
-		collapsed: ui.NewSignal(true),
+		collapsed: ui.NewSignal(cfg.SidebarCollapsedValue()),
+		userAgent: cfg.EffectiveUserAgent(),
 		navigated: ui.NewSignal(0),
 		totalRAM:  ui.NewSignal("-"),
 		ramLabel:  ui.NewSignal("Total RAM"),
@@ -133,7 +135,7 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		URL: url,
 		Page: mygo.PageOptions{
 			Session:              e.session,
-			UserAgent:            e.spec.EffectiveUserAgent(),
+			UserAgent:            e.spec.EffectiveUserAgent(a.userAgent),
 			DevTools:             mygo.DevToolsEnabled,
 			BackgroundThrottling: mygo.ThrottlingOn,
 		},
@@ -621,16 +623,30 @@ func (a *spikeApp) setupTray() {
 
 func main() {
 	mygo.App.SetName("Capataz")
-	if os.Getenv("CAPATAZ_THEME") == "dark" {
-		mygo.Theme.SetSource(mygo.ThemeDark)
-	}
 	specs, cfgErr := services.Load()
 	if cfgErr != nil {
 		log.Printf("services config: %v", cfgErr)
 	}
-	app := newSpikeApp(specs)
+	appCfg, appCfgErr := services.LoadAppConfig()
+	if appCfgErr != nil {
+		log.Printf("app config: %v", appCfgErr)
+	}
+	theme := appCfg.ThemeValue()
+	if env := os.Getenv("CAPATAZ_THEME"); env != "" {
+		theme = env
+	}
+	switch theme {
+	case "dark":
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	case "light":
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	}
+	app := newSpikeApp(specs, appCfg)
 	if cfgErr != nil {
 		app.status.Set("Config error: " + cfgErr.Error())
+	}
+	if appCfgErr != nil {
+		app.status.Set("Config error: " + appCfgErr.Error())
 	}
 
 	mygo.App.WhenReady(func() {

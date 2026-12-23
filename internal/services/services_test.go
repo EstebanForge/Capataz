@@ -24,7 +24,7 @@ func TestDefaultServices(t *testing.T) {
 		if svc.SessionName() == "" {
 			t.Fatalf("empty session name for %q", svc.ID)
 		}
-		if got := svc.EffectiveUserAgent(); got != SafariMacUserAgent {
+		if got := svc.EffectiveUserAgent(""); got != SafariMacUserAgent {
 			t.Fatalf("%s user agent = %q, want %q", svc.ID, got, SafariMacUserAgent)
 		}
 		if svc.ID == "harvest" && svc.ResolvedURL() != "" {
@@ -229,5 +229,44 @@ func TestShortURL(t *testing.T) {
 				t.Errorf("ShortURL(%q, %d) = %q, want %q", tc.raw, tc.max, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestLoadAppConfigDefaults(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg, err := LoadAppConfig()
+	if err != nil {
+		t.Fatalf("LoadAppConfig() error: %v", err)
+	}
+	if cfg.ThemeValue() != "system" || !cfg.SidebarCollapsedValue() || cfg.EffectiveUserAgent() != SafariMacUserAgent {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+}
+
+func TestLoadAppConfigOverrides(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	path := filepath.Join(dir, "Capataz", "config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := `{"theme":"dark","sidebar_collapsed":false,"user_agent":"Custom/1.0"}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadAppConfig()
+	if err != nil {
+		t.Fatalf("LoadAppConfig() error: %v", err)
+	}
+	if cfg.ThemeValue() != "dark" || cfg.SidebarCollapsedValue() || cfg.EffectiveUserAgent() != "Custom/1.0" {
+		t.Fatalf("overrides = %+v", cfg)
+	}
+	spec := Spec{}
+	if got := spec.EffectiveUserAgent(cfg.EffectiveUserAgent()); got != "Custom/1.0" {
+		t.Fatalf("service user agent = %q", got)
+	}
+	own := Spec{UserAgent: "Own/2.0"}
+	if got := own.EffectiveUserAgent(cfg.EffectiveUserAgent()); got != "Own/2.0" {
+		t.Fatalf("service override user agent = %q", got)
 	}
 }

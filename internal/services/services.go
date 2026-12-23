@@ -35,10 +35,14 @@ func (s Spec) ResolvedURL() string {
 	return u
 }
 
-// EffectiveUserAgent returns the spec's user agent or the Safari default.
-func (s Spec) EffectiveUserAgent() string {
+// EffectiveUserAgent returns the spec's user agent, then the app default,
+// then the Safari default.
+func (s Spec) EffectiveUserAgent(appDefault string) string {
 	if s.UserAgent != "" {
 		return s.UserAgent
+	}
+	if appDefault != "" {
+		return appDefault
 	}
 	return SafariMacUserAgent
 }

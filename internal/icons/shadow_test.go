@@ -1,0 +1,54 @@
+package icons
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"testing"
+)
+
+func TestWithDropShadow(t *testing.T) {
+	// Create a 32x32 transparent PNG with a centered opaque square.
+	src := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 8; y < 24; y++ {
+		for x := 8; x < 24; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, src); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := WithDropShadow(raw.Bytes())
+	if err != nil {
+		t.Fatalf("WithDropShadow() error: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode shadowed PNG: %v", err)
+	}
+	if img.Bounds().Dx() <= 32 || img.Bounds().Dy() <= 32 {
+		t.Fatalf("bounds = %v, want padded larger than 32x32", img.Bounds())
+	}
+
+	// Just below the original square (offset by pad), alpha must be > 0 from the shadow.
+	pad := (img.Bounds().Dx() - 32) / 2
+	_, _, _, aBelow := img.At(pad+16, pad+24).RGBA()
+	if aBelow == 0 {
+		t.Fatal("expected non-zero shadow alpha below the icon glyph")
+	}
+
+	// Top-left corner stays transparent.
+	_, _, _, aCorner := img.At(0, 0).RGBA()
+	if aCorner != 0 {
+		t.Fatalf("top-left corner alpha = %d, want 0", aCorner)
+	}
+}
+
+func TestWithDropShadowInvalid(t *testing.T) {
+	if _, err := WithDropShadow([]byte("not a png")); err == nil {
+		t.Fatal("expected error for invalid image bytes")
+	}
+}

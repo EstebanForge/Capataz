@@ -339,6 +339,11 @@ func (a *spikeApp) loadIcon(e *serviceEntry) {
 		log.Printf("service=%s event=icon_missing err=%v", e.spec.ID, err)
 		return
 	}
+	if shadowed, err := icons.WithDropShadow(data); err == nil {
+		data = shadowed
+	} else {
+		log.Printf("service=%s event=icon_shadow err=%v", e.spec.ID, err)
+	}
 	mygo.RunOnMain(func() {
 		src, err := ui.DecodeImage(data)
 		if err != nil {
@@ -369,7 +374,7 @@ func (a *spikeApp) iconButton(e *serviceEntry) {
 				OnClick(func() { a.selectService(e) }).
 				Children(func() {
 					ui.Show(func() bool { return e.icon.Get() != nil }, func() {
-						ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(28), s.Height(28))
+						ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(32), s.Height(32))
 					}, func() {
 						ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
 					})

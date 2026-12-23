@@ -36,6 +36,7 @@ Done on Linux (Fedora 44, Go 1.27.5, WebKitGTK 2.54.2, GTK 3.24.52) with `github
 - Scaffolded `go.mod`, `Justfile`, `.gitignore`, `internal/services`, and `cmd/capataz`.
 - Window starts with two embedded webviews (`gmail`, `whatsapp`) in distinct persistent sessions (`svc-gmail`, `svc-whatsapp`) and lazy-loads the other four (`gmail-2`, `slack`, `asana-harvest`, `harvest`).
 - Includes Back, Forward, Reload, Mute, Suspend/Resume, DevTools, Open URL, tray icon with unread tooltip and menu, `StateKey` window persistence, and title-based unread badge parsing.
+- Sidebar starts icon-only (like Ferdium) with a toggle for names and session state. Icons are cached under the user cache directory (`Capataz/icons/<id>.png`).
 - Verified: `gofmt`, `go vet`, `go test -race ./...`, `golangci-lint run ./...` (0 issues), `CGO_ENABLED=0` Linux build (17 MB), `CGO_ENABLED=0` cross-compiles for `darwin/arm64` and `windows/amd64`.
 - Headless Xvfb run rendered the native sidebar, toolbar, status bar, and Gmail inside WebKitGTK; both Gmail and WhatsApp fired `finish_load` in ~1 s.
 

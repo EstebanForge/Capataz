@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
@@ -12,6 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EstebanForge/Capataz/internal/icons"
 	"github.com/EstebanForge/Capataz/internal/services"
 )
 
@@ -19,6 +21,7 @@ type serviceEntry struct {
 	spec      services.Spec
 	session   *mygo.Session
 	view      *mygo.WebView
+	icon      *ui.Signal[ui.ImageSource]
 	title     *ui.Signal[string]
 	url       *ui.Signal[string]
 	unread    *ui.Signal[int]
@@ -35,6 +38,7 @@ type spikeApp struct {
 	entries   []*serviceEntry
 	loaded    *ui.Signal[[]*serviceEntry]
 	activeID  *ui.Signal[string]
+	collapsed *ui.Signal[bool]
 	navigated *ui.Signal[int]
 	totalRAM  *ui.Signal[string]
 	ramLabel  *ui.Signal[string]
@@ -46,20 +50,25 @@ type spikeApp struct {
 }
 
 var (
-	fillStyle   = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))
-	sidebarSt   = s.Of(s.Width(220), s.Shrink(0), s.Padding(12, 10), s.Gap(6), s.Background(s.Palette.Surface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border))
-	itemBase    = s.Of(s.Padding(8, 10), s.Radius(8), s.Gap(2), s.Hover(s.Background(s.Palette.Border)))
-	itemActive  = s.Of(itemBase, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
-	toolbarSt   = s.Of(s.Padding(8, 12), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
-	contentSt   = s.Of(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
-	webviewSt   = s.Of(s.Grow(1), s.MinWidth(0))
-	badgeSt     = s.Of(s.Padding(2, 6), s.Radius(10), s.Background(s.RGB(220, 38, 38)))
-	badgeTextSt = s.Of(s.TextColor(s.RGB(255, 255, 255)), s.FontSize(11), s.FontWeight(s.Bold))
-	mutedSt     = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
-	titleSt     = s.Of(s.FontSize(14), s.FontWeight(s.Bold))
-	metaSt      = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(11))
-	metaOnSt    = s.Of(s.TextColor(s.Palette.AccentText), s.FontSize(11))
-	statusBarSt = s.Of(s.Padding(4, 12), s.Gap(12), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
+	fillStyle          = s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Stretch))
+	sidebarSt          = s.Of(s.Width(220), s.Shrink(0), s.Padding(12, 10), s.Gap(6), s.Background(s.Palette.Surface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border))
+	sidebarCollapsedSt = s.Of(s.Width(68), s.Shrink(0), s.Padding(10, 8), s.Gap(8), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(0, 1, 0, 0), s.BorderColor(s.Palette.Border))
+	iconButtonSt       = s.Of(s.Width(48), s.Height(48), s.Position(s.Relative), s.Radius(12), s.Align(s.Center), s.Justify(s.Center), s.Hover(s.Background(s.Palette.Border)))
+	iconButtonActiveSt = s.Of(iconButtonSt, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
+	smallBadgeSt       = s.Of(s.Position(s.Absolute), s.Top(2), s.Right(2), s.Padding(1, 4), s.Radius(8), s.Background(s.RGB(220, 38, 38)))
+	smallBadgeTextSt   = s.Of(s.TextColor(s.RGB(255, 255, 255)), s.FontSize(10), s.FontWeight(s.Bold))
+	itemBase           = s.Of(s.Padding(8, 10), s.Radius(8), s.Gap(2), s.Hover(s.Background(s.Palette.Border)))
+	itemActive         = s.Of(itemBase, s.Background(s.Palette.Accent), s.TextColor(s.Palette.AccentText))
+	toolbarSt          = s.Of(s.Padding(8, 12), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Palette.Border))
+	contentSt          = s.Of(s.Grow(1), s.MinWidth(0), s.Align(s.Stretch))
+	webviewSt          = s.Of(s.Grow(1), s.MinWidth(0))
+	badgeSt            = s.Of(s.Padding(2, 6), s.Radius(10), s.Background(s.RGB(220, 38, 38)))
+	badgeTextSt        = s.Of(s.TextColor(s.RGB(255, 255, 255)), s.FontSize(11), s.FontWeight(s.Bold))
+	mutedSt            = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(12))
+	titleSt            = s.Of(s.FontSize(14), s.FontWeight(s.Bold))
+	metaSt             = s.Of(s.TextColor(s.Palette.TextMuted), s.FontSize(11))
+	metaOnSt           = s.Of(s.TextColor(s.Palette.AccentText), s.FontSize(11))
+	statusBarSt        = s.Of(s.Padding(4, 12), s.Gap(12), s.Align(s.Center), s.Background(s.Palette.Surface), s.BorderWidth(1, 0, 0, 0), s.BorderColor(s.Palette.Border))
 )
 
 func newSpikeApp(specs []services.Spec) *spikeApp {
@@ -69,6 +78,7 @@ func newSpikeApp(specs []services.Spec) *spikeApp {
 		entry := &serviceEntry{
 			spec:      spec,
 			session:   mygo.NewSession(spec.SessionName()),
+			icon:      ui.NewSignal[ui.ImageSource](nil),
 			title:     ui.NewSignal(spec.Name),
 			url:       ui.NewSignal(spec.ResolvedURL()),
 			unread:    ui.NewSignal(0),
@@ -86,6 +96,7 @@ func newSpikeApp(specs []services.Spec) *spikeApp {
 		byID:      byID,
 		loaded:    ui.NewSignalFunc[[]*serviceEntry](nil, nil),
 		activeID:  ui.NewSignal(entries[0].spec.ID),
+		collapsed: ui.NewSignal(true),
 		navigated: ui.NewSignal(0),
 		totalRAM:  ui.NewSignal("-"),
 		ramLabel:  ui.NewSignal("Total RAM"),
@@ -366,48 +377,123 @@ func (a *spikeApp) stateLabel(e *serviceEntry) string {
 	}
 }
 
-func (a *spikeApp) view() {
-	ui.Row().Style(fillStyle).Children(func() {
-		ui.Column().Style(sidebarSt).Children(func() {
-			ui.Text("Capataz Spike").Style(titleSt)
+func initial(name string) string {
+	for _, r := range name {
+		if r != ' ' {
+			return strings.ToUpper(string(r))
+		}
+	}
+	return "?"
+}
+
+func (a *spikeApp) loadIcon(e *serviceEntry) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	data, err := icons.Fetch(ctx, e.spec.ID, e.spec.ResolvedURL())
+	if err != nil {
+		log.Printf("service=%s event=icon_missing err=%v", e.spec.ID, err)
+		return
+	}
+	mygo.RunOnMain(func() {
+		src, err := ui.DecodeImage(data)
+		if err != nil {
+			log.Printf("service=%s event=icon_decode err=%v", e.spec.ID, err)
+			return
+		}
+		e.icon.Set(src)
+		log.Printf("service=%s event=icon_loaded bytes=%d", e.spec.ID, len(data))
+	})
+}
+
+func (a *spikeApp) iconButton(e *serviceEntry) {
+	ui.Box().Focusable().Role(ui.RoleButton).
+		Tooltip(e.spec.Name).
+		Style(s.Dynamic(func() s.Attr {
+			if a.activeID.Get() == e.spec.ID {
+				return iconButtonActiveSt
+			}
+			return iconButtonSt
+		})).
+		OnClick(func() { a.selectService(e) }).
+		Children(func() {
+			ui.Show(func() bool { return e.icon.Get() != nil }, func() {
+				ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(28), s.Height(28))
+			}, func() {
+				ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
+			})
+			ui.Show(func() bool { return e.unread.Get() > 0 }, func() {
+				ui.Row().Style(smallBadgeSt).Children(func() {
+					ui.Textf("%d", e.unread).Style(smallBadgeTextSt)
+				})
+			})
+		})
+}
+
+func (a *spikeApp) serviceItem(e *serviceEntry) {
+	ui.Box().Focusable().Role(ui.RoleButton).
+		Style(s.Dynamic(func() s.Attr {
+			if a.activeID.Get() == e.spec.ID {
+				return itemActive
+			}
+			return itemBase
+		})).
+		OnClick(func() { a.selectService(e) }).
+		Children(func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Text(e.spec.Name).Style(s.Grow(1), s.FontSize(13), s.FontWeight(s.Bold))
+				ui.Show(func() bool { return e.unread.Get() > 0 }, func() {
+					ui.Row().Style(badgeSt).Children(func() {
+						ui.Textf("%d", e.unread).Style(badgeTextSt)
+					})
+				})
+			})
+			ui.Text(func() string {
+				return fmt.Sprintf("%s  %s", e.spec.SessionName(), a.stateLabel(e))
+			}).Style(s.Dynamic(func() s.Attr {
+				if a.activeID.Get() == e.spec.ID {
+					return metaOnSt
+				}
+				return metaSt
+			}))
+		})
+}
+
+func (a *spikeApp) sidebar() {
+	ui.Column().Style(s.Dynamic(func() s.Attr {
+		if a.collapsed.Get() {
+			return sidebarCollapsedSt
+		}
+		return sidebarSt
+	})).Children(func() {
+		ui.Show(func() bool { return a.collapsed.Get() }, func() {
+			ui.Button("›").Label("Show service names").Tooltip("Show service names").
+				OnClick(func() { a.collapsed.Set(false) })
+			for _, entry := range a.entries {
+				a.iconButton(entry)
+			}
+		}, func() {
+			ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				ui.Text("Capataz Spike").Style(titleSt)
+				ui.Spacer()
+				ui.Button("‹").Label("Show icons only").Tooltip("Show icons only").
+					OnClick(func() { a.collapsed.Set(true) })
+			})
 			ui.Text(func() string {
 				return a.ramLabel.Get() + ": " + a.totalRAM.Get()
 			}).Style(mutedSt)
-
 			for _, entry := range a.entries {
-				e := entry
-				ui.Box().Focusable().Role(ui.RoleButton).
-					Style(s.Dynamic(func() s.Attr {
-						if a.activeID.Get() == e.spec.ID {
-							return itemActive
-						}
-						return itemBase
-					})).
-					OnClick(func() { a.selectService(e) }).
-					Children(func() {
-						ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-							ui.Text(e.spec.Name).Style(s.Grow(1), s.FontSize(13), s.FontWeight(s.Bold))
-							ui.Show(func() bool { return e.unread.Get() > 0 }, func() {
-								ui.Row().Style(badgeSt).Children(func() {
-									ui.Textf("%d", e.unread).Style(badgeTextSt)
-								})
-							})
-						})
-						ui.Text(func() string {
-							return fmt.Sprintf("%s  %s", e.spec.SessionName(), a.stateLabel(e))
-						}).Style(s.Dynamic(func() s.Attr {
-							if a.activeID.Get() == e.spec.ID {
-								return metaOnSt
-							}
-							return metaSt
-						}))
-					})
+				a.serviceItem(entry)
 			}
-
 			ui.Spacer()
 			ui.Button(fmt.Sprintf("Load all %d", len(a.entries))).OnClick(a.loadAll)
 			ui.Button("Refresh RAM").OnClick(a.refreshMemory)
 		})
+	})
+}
+
+func (a *spikeApp) view() {
+	ui.Row().Style(fillStyle).Children(func() {
+		a.sidebar()
 
 		ui.Column().Style(contentSt).Children(func() {
 			ui.Row().Style(toolbarSt).Children(func() {
@@ -562,6 +648,10 @@ func main() {
 		})
 		app.win.OnClosed(app.stopLoops)
 		app.setupTray()
+
+		for _, entry := range app.entries {
+			go app.loadIcon(entry)
+		}
 
 		// Start with two embedded webviews and two persistent sessions per spike step 1.
 		app.ensureLoaded(app.entries[0])

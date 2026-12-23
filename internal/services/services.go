@@ -75,7 +75,7 @@ func Default() []Spec {
 		},
 		{
 			ID:   "asana-harvest",
-			Name: "Asana + Harvest",
+			Name: "Asana",
 			URL:  "https://app.asana.com/",
 		},
 		{

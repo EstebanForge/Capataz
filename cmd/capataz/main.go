@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log"
+	neturl "net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/EstebanForge/Capataz/internal/icons"
+	"github.com/EstebanForge/Capataz/internal/recipes"
 	"github.com/EstebanForge/Capataz/internal/services"
 )
 
@@ -35,6 +39,7 @@ type spikeApp struct {
 	win         *mygo.Window
 	settingsWin *mygo.Window
 	tray        *mygo.Tray
+	bridge      *recipes.Bridge
 	entries     []*serviceEntry
 	loaded      *ui.Signal[[]*serviceEntry]
 	activeID    *ui.Signal[string]
@@ -99,14 +104,27 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		return
 	}
 
+	pageOpts := mygo.PageOptions{
+		Session:              e.session,
+		UserAgent:            e.spec.EffectiveUserAgent(a.userAgent),
+		DevTools:             mygo.DevToolsEnabled,
+		BackgroundThrottling: mygo.ThrottlingOn,
+	}
+	recipe, recipeErr := recipes.LoadForService(e.spec.ID)
+	if recipeErr != nil {
+		log.Printf("service=%s event=recipe_error err=%v", e.spec.ID, recipeErr)
+		a.status.Set(fmt.Sprintf("%s recipe error: %v", e.spec.Name, recipeErr))
+	}
+	if recipe != nil {
+		if origin := serviceOrigin(url); origin != "" {
+			pageOpts.PreloadScript = recipe.BuildPreloadScript()
+			pageOpts.TrustedOrigins = []string{origin}
+		}
+	}
+
 	view, err := a.win.NewWebView(mygo.WebViewOptions{
-		URL: url,
-		Page: mygo.PageOptions{
-			Session:              e.session,
-			UserAgent:            e.spec.EffectiveUserAgent(a.userAgent),
-			DevTools:             mygo.DevToolsEnabled,
-			BackgroundThrottling: mygo.ThrottlingOn,
-		},
+		URL:  url,
+		Page: pageOpts,
 	})
 	if err != nil {
 		msg := fmt.Sprintf("Failed to load %s: %v", e.spec.Name, err)
@@ -116,6 +134,10 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 	}
 
 	page := view.Page()
+	if recipe != nil && a.bridge != nil {
+		a.bridge.RegisterPage(page, recipe)
+		log.Printf("service=%s event=recipe_loaded id=%s version=%s", e.spec.ID, recipe.Manifest.ID, recipe.Manifest.Version)
+	}
 	a.wirePage(e, page)
 
 	a.mu.Lock()
@@ -383,8 +405,17 @@ func (a *spikeApp) openAbout() {
 	}()
 }
 
-func (a *spikeApp) sidebar() {
-	ui.Column().Style(sidebarSt).Children(func() {
+func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
+	ui.Column().DragWindow().Style(sidebarSt, s.Dynamic(func() s.Attr {
+		b := bar.Get()
+		top := float32(12)
+		width := float32(68)
+		if b.Left > 0 {
+			top = max(top, b.Bottom+10)
+			width = max(width, b.Left+b.ControlsLeft)
+		}
+		return s.Of(s.Width(width), s.Padding(top, 0, 12, 0))
+	})).Children(func() {
 		for _, entry := range a.entries {
 			a.iconButton(entry)
 		}
@@ -408,12 +439,20 @@ func (a *spikeApp) sidebar() {
 
 func (a *spikeApp) view() {
 	ui.Current().SetTheme(capatazTheme())
+	bar := ui.Current().TitleBar()
 	ui.Row().Style(fillStyle).Children(func() {
-		a.sidebar()
+		a.sidebar(bar)
 
 		ui.Column().Style(contentShellSt).Children(func() {
 			ui.Column().Style(contentSt).Children(func() {
-				ui.Row().Style(toolbarSt).Children(func() {
+				ui.Row().DragWindow().Style(toolbarSt, s.Dynamic(func() s.Attr {
+					b := bar.Get()
+					right := float32(12)
+					if b.Right > 0 {
+						right = max(right, b.Right)
+					}
+					return s.Padding(8, right, 8, 12)
+				})).Children(func() {
 					ui.ButtonBase().Label("Back").Tooltip("Back").
 						Style(toolIconBtnSt).
 						Disabled(func() bool { return !a.canNav((*mygo.Page).CanGoBack)() }).
@@ -476,14 +515,14 @@ func (a *spikeApp) view() {
 							return
 						}
 						target := e.url.Peek()
-						if strings.HasPrefix(target, "https://") || strings.HasPrefix(target, "http://") {
-							if err := mygo.Shell.OpenExternal(target); err != nil {
-								a.status.Set("Open external failed: " + err.Error())
-							}
+						if target == "" {
+							return
 						}
+						mygo.Clipboard.WriteText(target)
+						a.status.Set("Copied URL")
 					}).Children(func() {
-						ui.Icon(externalSVG).Style(s.Width(14), s.Height(14))
-						ui.Text("Open URL")
+						ui.Icon(copySVG).Style(s.Width(14), s.Height(14))
+						ui.Text("Copy URL")
 					})
 					ui.Spacer()
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -587,6 +626,14 @@ func (a *spikeApp) setupTray() {
 	a.tray = tray
 }
 
+func serviceOrigin(rawURL string) string {
+	u, err := neturl.Parse(rawURL)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 func main() {
 	mygo.App.SetName("Capataz")
 	mygo.Use(updater.Plugin)
@@ -600,6 +647,37 @@ func main() {
 	}
 	mygo.Theme.SetSource(mygo.ThemeDark)
 	app := newSpikeApp(specs, appCfg)
+	if cfgDir, err := os.UserConfigDir(); err == nil {
+		app.bridge = recipes.NewBridge(
+			recipes.NewStore(filepath.Join(cfgDir, "Capataz", "secrets")),
+			recipes.NewStore(filepath.Join(cfgDir, "Capataz", "storage")),
+			func(serviceID string, count int) {
+				mygo.RunOnMain(func() {
+					if e := app.byID[serviceID]; e != nil {
+						e.unread.Set(count)
+						app.updateTraySummary()
+					}
+				})
+			},
+			func(serviceID string, req recipes.NotifyRequest) {
+				if req.Title == "" && req.Body == "" {
+					return
+				}
+				mygo.RunOnMain(func() {
+					n := mygo.NewNotification(mygo.NotificationOptions{
+						Title: req.Title,
+						Body:  req.Body,
+					})
+					if err := n.Show(); err != nil {
+						log.Printf("service=%s event=notify_error err=%v", serviceID, err)
+					}
+				})
+			},
+		)
+		mygo.BindAs("capataz", app.bridge)
+	} else {
+		log.Printf("recipe bridge disabled: %v", err)
+	}
 	if cfgErr != nil {
 		app.status.Set("Config error: " + cfgErr.Error())
 	}
@@ -618,6 +696,8 @@ func main() {
 			MinWidth:        720,
 			MinHeight:       480,
 			StateKey:        "capataz-spike",
+			TitleBarStyle:   mygo.TitleBarHiddenInset,
+			TitleBarHeight:  46,
 			BackgroundColor: windowBgCSS,
 			Content:         ui.View(app.view),
 		})

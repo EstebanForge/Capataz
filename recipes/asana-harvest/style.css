@@ -1,0 +1,29 @@
+@keyframes harvestClockRotateThreeSixty {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+#harvest-asana-timer.harvest-timer {
+  border-radius: 5px;
+  padding: 7px 5px 4px 5px;
+  cursor: pointer;
+}
+
+#harvest-asana-timer.harvest-timer.running {
+  background-color: #dbe0fd !important;
+  fill: #3f6ac4 !important;
+}
+
+#harvest-asana-timer.harvest-timer.running .asana-minute-hand {
+  animation: harvestClockRotateThreeSixty 3s infinite linear;
+  transform-origin: 50% 56.25%;
+}
+
+#harvest-asana-timer.harvest-timer.running .asana-hour-hand {
+  animation: harvestClockRotateThreeSixty 15s infinite linear;
+  transform-origin: 50% 56.25%;
+}

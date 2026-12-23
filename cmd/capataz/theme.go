@@ -12,11 +12,13 @@ import (
 // #73766A sage-olive (borders, muted chrome)
 // #9E6752 terracotta copper (secondary accent, badges)
 // #FED7A5 warm champagne peach (primary accent, active highlights)
+// #DEDCDC warm light stone (sidebar service icon tile background)
+// #B4182D deep crimson (notification badge background)
 const windowBgCSS = "#2d4354"
 
 var (
 	frameBorderColor = s.RGBA(115, 118, 106, 0.45)
-	tileBg           = s.Hex("#ffffff")
+	tileBg           = s.Hex("#dedcdc")
 	tileBorder       = s.RGBA(254, 215, 165, 0.20)
 	tileHoverBorder  = s.Hex("#fed7a5")
 	tileTextColor    = s.Hex("#20212b")
@@ -260,7 +262,7 @@ var (
 	pauseSVG    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>`))
 	playSVG     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>`))
 	devToolsSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`))
-	externalSVG = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>`))
+	copySVG     = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`))
 )
 
 func capatazTheme() *ui.Theme {
@@ -277,7 +279,7 @@ func capatazTheme() *ui.Theme {
 	t.AccentHover = s.Hex("#ffe4bf")
 	t.AccentPressed = s.Hex("#e5ba85")
 	t.AccentText = s.Hex("#20212b")
-	t.Danger = s.Hex("#9e6752")
+	t.Danger = s.Hex("#b4182d")
 	t.Warning = s.Hex("#fed7a5")
 	t.Success = s.Hex("#8fa382")
 	t.Selection = s.RGBA(254, 215, 165, 0.28)

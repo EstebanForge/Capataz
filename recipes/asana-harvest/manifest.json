@@ -1,0 +1,17 @@
+{
+  "id": "asana-harvest",
+  "name": "Asana Harvest Timer",
+  "version": "0.1.0",
+  "preload": ["main.js"],
+  "css": ["style.css"],
+  "hosts": ["api.harvestapp.com"],
+  "secrets": ["harvest_account_id", "harvest_token"],
+  "inject_secrets": {
+    "api.harvestapp.com": {
+      "headers": {
+        "Harvest-Account-Id": "{{harvest_account_id}}",
+        "Authorization": "Bearer {{harvest_token}}"
+      }
+    }
+  }
+}

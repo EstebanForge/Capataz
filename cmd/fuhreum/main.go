@@ -115,7 +115,7 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		URL: e.spec.URL,
 		Page: mygo.PageOptions{
 			Session:              e.session,
-			UserAgent:            e.spec.UserAgent,
+			UserAgent:            e.spec.EffectiveUserAgent(),
 			DevTools:             mygo.DevToolsEnabled,
 			BackgroundThrottling: mygo.ThrottlingOn,
 		},

@@ -22,8 +22,8 @@ func TestDefaultServices(t *testing.T) {
 		if svc.SessionName() == "" {
 			t.Fatalf("empty session name for %q", svc.ID)
 		}
-		if svc.ID == "whatsapp" && svc.UserAgent != SafariMacUserAgent {
-			t.Fatalf("whatsapp user agent = %q, want %q", svc.UserAgent, SafariMacUserAgent)
+		if got := svc.EffectiveUserAgent(); got != SafariMacUserAgent {
+			t.Fatalf("%s user agent = %q, want %q", svc.ID, got, SafariMacUserAgent)
 		}
 	}
 }

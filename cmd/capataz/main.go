@@ -406,7 +406,7 @@ func (a *spikeApp) loadIcon(e *serviceEntry) {
 		log.Printf("service=%s event=icon_missing err=%v", e.spec.ID, err)
 		return
 	}
-	if bordered, err := icons.WithWhiteBorder(data, 5); err == nil {
+	if bordered, err := icons.WithWhiteBorder(data, 3); err == nil {
 		data = bordered
 	} else {
 		log.Printf("service=%s event=icon_border err=%v", e.spec.ID, err)

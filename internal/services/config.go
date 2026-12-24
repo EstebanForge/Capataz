@@ -12,9 +12,11 @@ import (
 
 // AppConfig holds general settings for the whole app.
 type AppConfig struct {
-	UserAgent   string   `json:"user_agent,omitempty"`
-	GlobalMods  []string `json:"global_mods,omitempty"`
-	CloseToTray bool     `json:"close_to_tray,omitempty"`
+	UserAgent            string   `json:"user_agent,omitempty"`
+	GlobalMods           []string `json:"global_mods,omitempty"`
+	CloseToTray          bool     `json:"close_to_tray,omitempty"`
+	AdBlock              *bool    `json:"adblock,omitempty"`
+	AdBlockDisabledLists []string `json:"adblock_disabled_lists,omitempty"`
 }
 
 // AppConfigPath returns the per-user general app configuration path.
@@ -70,6 +72,15 @@ func SaveAppConfigTo(path string, cfg AppConfig) error {
 	return writeFileAtomic(path, data)
 }
 
+// AdBlockEnabled reports whether ad blocking is on. It defaults to true when
+// config.json does not set adblock.
+func (c AppConfig) AdBlockEnabled() bool {
+	if c.AdBlock != nil {
+		return *c.AdBlock
+	}
+	return true
+}
+
 // EffectiveUserAgent returns the app default user agent, or the Safari default.
 func (c AppConfig) EffectiveUserAgent() string {
 	if c.UserAgent != "" {
@@ -91,6 +102,7 @@ type serviceOverride struct {
 	InAppHosts []string          `json:"in_app_hosts,omitempty"`
 	Enabled    *bool             `json:"enabled,omitempty"`
 	ModEnabled *bool             `json:"mod_enabled,omitempty"`
+	AdBlock    *bool             `json:"adblock,omitempty"`
 }
 
 // ConfigPath returns the per-user service configuration file path.
@@ -177,6 +189,10 @@ func LoadFrom(path string) ([]Spec, error) {
 		if o.ModEnabled != nil {
 			base.ModDisabled = !*o.ModEnabled
 		}
+		if o.AdBlock != nil {
+			v := *o.AdBlock
+			base.AdBlock = &v
+		}
 		if _, dup := seen[id]; dup {
 			continue
 		}
@@ -229,6 +245,10 @@ func SaveTo(path string, specs []Spec) error {
 		if len(spec.InAppHosts) > 0 {
 			o.InAppHosts = make([]string, len(spec.InAppHosts))
 			copy(o.InAppHosts, spec.InAppHosts)
+		}
+		if spec.AdBlock != nil {
+			v := *spec.AdBlock
+			o.AdBlock = &v
 		}
 		cfg.Services = append(cfg.Services, o)
 	}

@@ -18,6 +18,16 @@ type Spec struct {
 	InAppHosts  []string
 	Disabled    bool
 	ModDisabled bool
+	// AdBlock overrides the app ad blocking setting when non-nil.
+	AdBlock *bool
+}
+
+// EffectiveAdBlock reports whether ad blocking applies to this service.
+func (s Spec) EffectiveAdBlock(global bool) bool {
+	if s.AdBlock != nil {
+		return *s.AdBlock
+	}
+	return global
 }
 
 // InAppAllowed reports whether rawURL should navigate inside this service's

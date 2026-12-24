@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -52,6 +53,13 @@ type spikeApp struct {
 	quitting    bool
 	mu          sync.Mutex
 	byID        map[string]*serviceEntry
+	adMu        sync.Mutex
+	adRules     []*mygo.ContentRules
+	adReady     chan struct{}
+	adOnce      sync.Once
+	adStatus    *ui.Signal[[]adListStatus]
+	adTimedOut  atomic.Bool
+	loading     map[string]bool
 }
 
 func (a *spikeApp) newEntry(spec services.Spec) *serviceEntry {
@@ -77,6 +85,9 @@ func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
 	app := &spikeApp{
 		appCfg:    cfg,
 		byID:      make(map[string]*serviceEntry, len(specs)),
+		adReady:   make(chan struct{}),
+		adStatus:  ui.NewSignalFunc[[]adListStatus](nil, nil),
+		loading:   make(map[string]bool),
 		loaded:    ui.NewSignalFunc[[]*serviceEntry](nil, nil),
 		panelMode: ui.NewSignal(panelService),
 		userAgent: cfg.EffectiveUserAgent(),
@@ -117,6 +128,30 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 	}
 	a.mu.Unlock()
 
+	if a.adBlockPending(e) {
+		a.mu.Lock()
+		if a.loading[e.spec.ID] {
+			a.mu.Unlock()
+			return
+		}
+		a.loading[e.spec.ID] = true
+		a.mu.Unlock()
+		go func() {
+			select {
+			case <-a.adReady:
+			case <-time.After(10 * time.Second):
+				a.adTimedOut.Store(true)
+			}
+			mygo.RunOnMain(func() {
+				a.mu.Lock()
+				delete(a.loading, e.spec.ID)
+				a.mu.Unlock()
+				a.ensureLoaded(e)
+			})
+		}()
+		return
+	}
+
 	url := e.spec.ResolvedURL()
 	if url == "" {
 		msg := fmt.Sprintf("%s needs service options in services.json", e.spec.Name)
@@ -130,6 +165,7 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		UserAgent:            e.spec.EffectiveUserAgent(a.userAgent),
 		DevTools:             mygo.DevToolsEnabled,
 		BackgroundThrottling: mygo.ThrottlingOn,
+		ContentRules:         a.contentRulesFor(e),
 	}
 	var mod *mods.Mod
 	if !e.spec.ModDisabled {
@@ -751,6 +787,7 @@ func main() {
 			}
 		})
 		app.setupTray()
+		app.startAdBlock()
 
 		for _, entry := range app.entries {
 			go app.loadIcon(entry)

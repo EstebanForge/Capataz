@@ -13,6 +13,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EstebanForge/Capataz/internal/adblock"
 	"github.com/EstebanForge/Capataz/internal/icons"
 	"github.com/EstebanForge/Capataz/internal/mods"
 	"github.com/EstebanForge/Capataz/internal/services"
@@ -159,6 +160,7 @@ type panelState struct {
 	editHosts      *ui.Signal[string]
 	editEnabled    *ui.Signal[bool]
 	editModEnabled *ui.Signal[bool]
+	editAdBlock    *ui.Signal[bool]
 
 	// Add-service dialog fields.
 	addOpen *ui.Signal[bool]
@@ -175,6 +177,10 @@ type panelState struct {
 	setUA          *ui.Signal[string]
 	setGlobalMods  *ui.Signal[string]
 	setCloseToTray *ui.Signal[bool]
+	setAdBlock     *ui.Signal[bool]
+	adListEnabled  map[string]*ui.Signal[bool]
+
+	adBlockGlobal bool
 }
 
 func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState {
@@ -193,6 +199,7 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState 
 		editHosts:         ui.NewSignal(""),
 		editEnabled:       ui.NewSignal(true),
 		editModEnabled:    ui.NewSignal(true),
+		editAdBlock:       ui.NewSignal(cfg.AdBlockEnabled()),
 		addOpen:           ui.NewSignal(false),
 		addName:           ui.NewSignal(""),
 		addURL:            ui.NewSignal("https://"),
@@ -203,6 +210,16 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState 
 		setUA:             ui.NewSignal(cfg.UserAgent),
 		setGlobalMods:     ui.NewSignal(strings.Join(cfg.GlobalMods, ", ")),
 		setCloseToTray:    ui.NewSignal(cfg.CloseToTray),
+		setAdBlock:        ui.NewSignal(cfg.AdBlockEnabled()),
+		adBlockGlobal:     cfg.AdBlockEnabled(),
+		adListEnabled:     make(map[string]*ui.Signal[bool]),
+	}
+	disabled := make(map[string]bool, len(cfg.AdBlockDisabledLists))
+	for _, id := range cfg.AdBlockDisabledLists {
+		disabled[id] = true
+	}
+	for _, src := range adblock.DefaultSources() {
+		ps.adListEnabled[src.ID] = ui.NewSignal(!disabled[src.ID])
 	}
 	if len(entries) > 0 {
 		ps.loadEntry(entries[0])
@@ -221,6 +238,7 @@ func (ps *panelState) loadEntry(e *serviceEntry) {
 	ps.editHosts.Set(strings.Join(e.spec.InAppHosts, ", "))
 	ps.editEnabled.Set(!e.spec.Disabled)
 	ps.editModEnabled.Set(!e.spec.ModDisabled)
+	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(ps.adBlockGlobal))
 }
 
 func (a *spikeApp) openServices() {
@@ -235,6 +253,17 @@ func (a *spikeApp) openSettings() {
 	a.panels.setUA.Set(a.appCfg.UserAgent)
 	a.panels.setGlobalMods.Set(strings.Join(a.appCfg.GlobalMods, ", "))
 	a.panels.setCloseToTray.Set(a.appCfg.CloseToTray)
+	a.panels.setAdBlock.Set(a.appCfg.AdBlockEnabled())
+	a.panels.adBlockGlobal = a.appCfg.AdBlockEnabled()
+	disabled := make(map[string]bool, len(a.appCfg.AdBlockDisabledLists))
+	for _, id := range a.appCfg.AdBlockDisabledLists {
+		disabled[id] = true
+	}
+	for _, src := range adblock.DefaultSources() {
+		if sig := a.panels.adListEnabled[src.ID]; sig != nil {
+			sig.Set(!disabled[src.ID])
+		}
+	}
 	a.panelMode.Set(panelSettings)
 	a.status.Set("Settings")
 }
@@ -305,8 +334,16 @@ func (a *spikeApp) saveSelectedService() {
 	e.spec.InAppHosts = splitCSV(a.panels.editHosts.Peek())
 	e.spec.Disabled = !a.panels.editEnabled.Peek()
 	e.spec.ModDisabled = !a.panels.editModEnabled.Peek()
+	adBlock := a.panels.editAdBlock.Peek()
+	if adBlock == a.appCfg.AdBlockEnabled() {
+		e.spec.AdBlock = nil
+	} else {
+		v := adBlock
+		e.spec.AdBlock = &v
+	}
 	a.panels.svcList.Set(append([]*serviceEntry(nil), a.panels.svcList.Peek()...))
 	a.saveAllSpecs("Saved " + e.spec.Name + " to services.json")
+	a.applyAdBlockToPages(false)
 }
 
 func (a *spikeApp) addCustomService(name, rawURL string) {
@@ -484,6 +521,7 @@ func (a *spikeApp) servicesPanel() {
 					ui.TextInput(a.panels.editUA).Placeholder(a.appCfg.EffectiveUserAgent()).Style(inputSt)
 					ui.Text("In-app hosts (comma-separated HTTPS hostnames)").Style(fieldLabelSt)
 					ui.TextInput(a.panels.editHosts).Placeholder("accounts.google.com, workspace.google.com").Style(inputSt)
+					ui.Switch(a.panels.editAdBlock, "Block ads and trackers")
 				})
 
 				ui.Column().Style(settingsCardSt).Children(func() {
@@ -598,6 +636,35 @@ func (a *spikeApp) settingsPanel() {
 		})
 
 		ui.Column().Style(settingsCardSt).Children(func() {
+			ui.Text("Ad Blocking").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+			ui.Switch(a.panels.setAdBlock, "Block ads and trackers")
+			ui.Text("Filter lists (applied on next launch)").Style(fieldLabelSt)
+			statusByID := map[string]adListStatus{}
+			for _, st := range a.adStatus.Get() {
+				statusByID[st.ID] = st
+			}
+			for _, src := range adblock.DefaultSources() {
+				src := src
+				sig := a.panels.adListEnabled[src.ID]
+				if sig == nil {
+					continue
+				}
+				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+					ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+						ui.Text(src.Name).Style(s.FontSize(13), s.FontWeight(s.Medium))
+						detail := "Not loaded yet"
+						if st, ok := statusByID[src.ID]; ok && st.Ready {
+							detail = fmt.Sprintf("%d filters kept, %d dropped", st.Kept, st.Dropped)
+						}
+						ui.Text(detail).Style(metaSt)
+					})
+					ui.Switch(sig, "")
+				})
+			}
+			ui.Text("Lists refresh every 4 days. Scriptlets, procedural hiding, and redirects are not supported. List or enable changes apply after a restart.").Style(metaSt)
+		})
+
+		ui.Column().Style(settingsCardSt).Children(func() {
 			ui.Text("Updates").Style(s.FontSize(14), s.FontWeight(s.Semibold))
 			ui.Row().Style(s.Align(s.Center)).Children(func() {
 				ui.Text("Current version: " + mygo.App.Version()).Style(mutedSt)
@@ -635,18 +702,35 @@ func (a *spikeApp) settingsPanel() {
 
 		ui.Row().Style(s.Justify(s.End)).Children(func() {
 			ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
+				adBlock := a.panels.setAdBlock.Peek()
+				var disabledLists []string
+				for _, src := range adblock.DefaultSources() {
+					if sig := a.panels.adListEnabled[src.ID]; sig != nil && !sig.Peek() {
+						disabledLists = append(disabledLists, src.ID)
+					}
+				}
 				cfg := services.AppConfig{
-					UserAgent:   strings.TrimSpace(a.panels.setUA.Peek()),
-					GlobalMods:  splitCSV(a.panels.setGlobalMods.Peek()),
-					CloseToTray: a.panels.setCloseToTray.Peek(),
+					UserAgent:            strings.TrimSpace(a.panels.setUA.Peek()),
+					GlobalMods:           splitCSV(a.panels.setGlobalMods.Peek()),
+					CloseToTray:          a.panels.setCloseToTray.Peek(),
+					AdBlock:              &adBlock,
+					AdBlockDisabledLists: disabledLists,
 				}
 				if err := services.SaveAppConfig(cfg); err != nil {
 					a.status.Set("Save failed: " + err.Error())
 					return
 				}
+				prevAdBlock := a.appCfg.AdBlockEnabled()
+				prevDisabled := strings.Join(a.appCfg.AdBlockDisabledLists, ",")
 				a.appCfg = cfg
+				a.panels.adBlockGlobal = cfg.AdBlockEnabled()
 				a.userAgent = cfg.EffectiveUserAgent()
-				a.status.Set("Saved config.json")
+				if prevAdBlock != cfg.AdBlockEnabled() || prevDisabled != strings.Join(cfg.AdBlockDisabledLists, ",") {
+					a.applyAdBlockToPages(false)
+					a.status.Set("Saved config.json (restart Capataz to apply ad blocking change)")
+				} else {
+					a.status.Set("Saved config.json")
+				}
 			}).Children(func() { ui.Text("Save Changes") })
 		})
 	})

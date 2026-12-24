@@ -294,8 +294,8 @@ func TestSpecInAppAllowed(t *testing.T) {
 
 func TestPopularPresets(t *testing.T) {
 	presets := PopularPresets()
-	if len(presets) != 15 {
-		t.Fatalf("PopularPresets() = %d, want 15", len(presets))
+	if len(presets) != 16 {
+		t.Fatalf("PopularPresets() = %d, want 16", len(presets))
 	}
 	seen := map[string]bool{}
 	for _, p := range presets {

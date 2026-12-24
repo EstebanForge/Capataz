@@ -65,6 +65,12 @@ func PopularPresets() []Preset {
 			InAppHosts: []string{"todoist.com", "app.todoist.com"},
 		},
 		{
+			ID:         "harvest",
+			Name:       "Harvest",
+			URL:        "https://{{workspace}}.harvestapp.com/",
+			InAppHosts: []string{"*.harvestapp.com", "id.getharvest.com"},
+		},
+		{
 			ID:         "trello",
 			Name:       "Trello",
 			URL:        "https://trello.com/",

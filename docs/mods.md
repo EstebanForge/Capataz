@@ -80,6 +80,7 @@ Each userscript executes inside `(function(capataz) { ... })(capataz);`. The `ca
 
 - The mod's script is trusted. The service page is untrusted and shares the JS world with the preload script.
 - The preload closure and the per-mod token are best-effort hardening. A hostile page can eventually reach any capability granted to the mod for the session. The token is not a security boundary.
+- Every service grants `TrustedOrigins` to its exact origin for the UI shortcut channel (`capatazui.SetModifierHeld`). Mod capabilities still require the mod token and the page owner check, so a service without a mod cannot reach mod capabilities.
 - Capabilities are denied by default and must be declared in the manifest. Each bridge call checks the manifest capability, the token, and that the calling page belongs to the mod.
 - `capataz.http` enforces exact HTTPS host allowlists, optional per-host methods and path prefixes, a request body cap, a response cap, a per-mod rate limit, and blocks loopback, private, link-local and multicast addresses after DNS resolution. Injected secret headers are recomputed on each redirect hop; cookies and authorization headers are dropped on cross-host redirects.
 - Secrets are entered in the native Capataz Services & Mods panel and stored in Go storage (`0600`). Page JavaScript cannot write or list them, and secret values are never returned to JS. `inject_secrets` substitutes them only in Go for allowlisted hosts.

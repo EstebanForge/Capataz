@@ -325,6 +325,7 @@ func (a *spikeApp) saveSelectedService() {
 	if e == nil {
 		return
 	}
+	oldURL, oldDisabled, oldModDisabled := e.spec.URL, e.spec.Disabled, e.spec.ModDisabled
 	e.spec.Name = strings.TrimSpace(a.panels.editName.Peek())
 	if e.spec.Name == "" {
 		e.spec.Name = e.spec.ID
@@ -343,6 +344,9 @@ func (a *spikeApp) saveSelectedService() {
 	}
 	a.panels.svcList.Set(append([]*serviceEntry(nil), a.panels.svcList.Peek()...))
 	a.saveAllSpecs("Saved " + e.spec.Name + " to services.json")
+	if a.bridge != nil && (e.spec.URL != oldURL || (e.spec.Disabled && !oldDisabled) || (e.spec.ModDisabled && !oldModDisabled)) {
+		a.bridge.UnregisterToken(e.spec.ID)
+	}
 	a.applyAdBlockToPages(false)
 }
 
@@ -381,8 +385,10 @@ func (a *spikeApp) confirmRemoveService() {
 	}
 	cur := a.panels.svcList.Peek()
 	next := make([]*serviceEntry, 0, len(cur))
+	var removed *serviceEntry
 	for _, e := range cur {
 		if e.spec.ID == id {
+			removed = e
 			continue
 		}
 		next = append(next, e)
@@ -392,6 +398,9 @@ func (a *spikeApp) confirmRemoveService() {
 	a.mu.Unlock()
 	if a.bridge != nil {
 		a.bridge.UnregisterToken(id)
+		if removed != nil && removed.view != nil {
+			a.bridge.UnregisterPage(removed.view.Page())
+		}
 	}
 	a.panels.svcList.Set(next)
 	a.panels.removeOpen.Set(false)

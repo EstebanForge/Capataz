@@ -5,12 +5,13 @@ import (
 	"strings"
 )
 
-// BuildPreloadScript wraps manifest CSS and userscripts in an isolated closure
-// receiving the capataz bridge. The bridge is never attached to window.
+// BuildPreloadScript wraps manifest CSS and userscripts in a closure receiving
+// the capataz bridge. The bridge is never attached to window.
 //
-// The closure holds the capability token of the mod. The token authorizes the
-// calls of the mod: Go refuses a call without it, and the scripts of the
-// service page cannot read it, as they cannot reach into the closure.
+// The closure holds the capability token of the mod. The page shares the JS
+// world with this script, so the token alone is not enough: the preload locks
+// the globals that MyGo's bridge reads while it sends a call, which page
+// scripts could otherwise hook to read the token.
 func (r *Mod) BuildPreloadScript() string {
 	if r == nil || (len(r.Scripts) == 0 && len(r.Styles) == 0) {
 		return ""
@@ -22,10 +23,24 @@ func (r *Mod) BuildPreloadScript() string {
 	var b strings.Builder
 	b.WriteString("(function() {\n")
 	b.WriteString("  'use strict';\n")
+	b.WriteString("  const __def = Object.defineProperty;\n")
+	b.WriteString("  const __lock = (obj, key, value) => {\n")
+	b.WriteString("    try {\n")
+	b.WriteString("      const d = Object.getOwnPropertyDescriptor(obj, key);\n")
+	b.WriteString("      __def(obj, key, { value, writable: false, configurable: false, enumerable: d ? d.enumerable : false });\n")
+	b.WriteString("    } catch (e) {}\n")
+	b.WriteString("  };\n")
+	b.WriteString("  const __json = JSON, __stringify = JSON.stringify, __iter = Array.prototype[Symbol.iterator];\n")
+	b.WriteString("  __lock(window, 'JSON', __json);\n")
+	b.WriteString("  __lock(__json, 'stringify', __stringify);\n")
+	b.WriteString("  __lock(Object.prototype, 'toJSON', undefined);\n")
+	b.WriteString("  __lock(Array.prototype, 'toJSON', undefined);\n")
+	b.WriteString("  __lock(Array.prototype, Symbol.iterator, __iter);\n")
+	b.WriteString("  const mygoCall = window.mygo.call;\n")
 	b.WriteString("  const token = ")
 	b.Write(tokenJSON)
 	b.WriteString(";\n")
-	b.WriteString("  const call = (m, ...a) => window.mygo.call('capataz.' + m, token, ...a);\n")
+	b.WriteString("  const call = (m, ...a) => mygoCall('capataz.' + m, token, ...a);\n")
 	b.WriteString("  const injectCSS = (css) => {\n")
 	b.WriteString("    if (!css) return;\n")
 	b.WriteString("    const mount = () => {\n")

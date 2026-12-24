@@ -94,8 +94,49 @@ func TestPreloadScriptKeepsTokenInClosure(t *testing.T) {
 	if strings.Contains(preload, "window.capataz") {
 		t.Fatalf("preload must not attach capataz to window")
 	}
-	if !strings.Contains(preload, "window.mygo.call('capataz.' + m, token, ...a)") {
+	if !strings.Contains(preload, "const mygoCall = window.mygo.call;") {
+		t.Fatalf("preload must capture the bridge call before page scripts run")
+	}
+	if !strings.Contains(preload, "mygoCall('capataz.' + m, token, ...a)") {
 		t.Fatalf("preload must pass the token with every call")
+	}
+	for _, want := range []string{
+		`__lock(window, 'JSON', __json);`,
+		`__lock(__json, 'stringify', __stringify);`,
+		`__lock(Object.prototype, 'toJSON', undefined);`,
+		`__lock(Array.prototype, 'toJSON', undefined);`,
+		`__lock(Array.prototype, Symbol.iterator, __iter);`,
+	} {
+		if !strings.Contains(preload, want) {
+			t.Fatalf("preload does not lock the bridge call path (%s):\n%s", want, preload)
+		}
+	}
+}
+
+// TestTokenLifecycle checks that a reloaded service drops its old token and
+// that removing a service drops its token.
+func TestTokenLifecycle(t *testing.T) {
+	bridge := NewBridge(NewStore(t.TempDir()), NewStore(t.TempDir()), nil, nil)
+	first := &Mod{Manifest: Manifest{ID: "demo"}, token: "first-token"}
+	second := &Mod{Manifest: Manifest{ID: "demo"}, token: "second-token"}
+	other := &Mod{Manifest: Manifest{ID: "other"}, token: "other-token"}
+	bridge.RegisterToken("demo", first.Token(), first)
+	bridge.RegisterToken("other", other.Token(), other)
+
+	bridge.RegisterToken("demo", second.Token(), second)
+	if _, err := bridge.resolveToken("first-token"); err == nil {
+		t.Fatalf("expected the token of a reloaded service to be refused")
+	}
+	if got, err := bridge.resolveToken("second-token"); err != nil || got != second {
+		t.Fatalf("resolveToken(second) = %v, %v; want the new mod", got, err)
+	}
+
+	bridge.UnregisterToken("demo")
+	if _, err := bridge.resolveToken("second-token"); err == nil {
+		t.Fatalf("expected the token of a removed service to be refused")
+	}
+	if got, err := bridge.resolveToken("other-token"); err != nil || got != other {
+		t.Fatalf("unregistering one service must keep another token: %v, %v", got, err)
 	}
 }
 

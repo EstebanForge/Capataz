@@ -73,7 +73,7 @@ Each userscript executes inside `(function(capataz) { ... })(capataz);`. The `ca
 
 - Services without an installed mod do not grant `TrustedOrigins`, so their webviews cannot call any Go methods.
 - Services with a mod grant `TrustedOrigins` only to that service's exact origin, and the Go bridge resolves the calling `*mygo.Page` to its own mod. One tab cannot read another tab's secrets or storage.
-- Every bridge call carries the capability token of the mod, which lives in the closure of the preload script and is not attached to `window`. The scripts of the service page share the JS world with the preload script, so they cannot read the token: a call without it is refused.
+- Every bridge call carries the capability token of the mod. The token lives in the closure of the preload script and is not attached to `window`. The page shares the JS world with the preload script, so the preload also locks the globals MyGo reads while sending a call (`JSON.stringify`, `Array.prototype[Symbol.iterator]`, `toJSON` on the object and array prototypes): a page script cannot hook them to read the token, and a call without the token is refused. The token is replaced on service reload and dropped when the mod or service is disabled or removed.
 - Secret values are never returned to page JavaScript. Callers cannot override headers declared in `inject_secrets`.
 
 ## Reference port

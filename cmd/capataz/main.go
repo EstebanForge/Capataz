@@ -176,12 +176,14 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 			a.status.Set(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
 		}
 		if mod != nil {
-			if a.bridge != nil {
-				a.bridge.RegisterToken(e.spec.ID, mod.Token(), mod)
-			}
 			if origin := serviceOrigin(url); origin != "" {
-				pageOpts.PreloadScript = mod.BuildPreloadScript()
-				pageOpts.TrustedOrigins = []string{origin}
+				if preload := mod.BuildPreloadScript(); preload != "" {
+					pageOpts.PreloadScript = preload
+					pageOpts.TrustedOrigins = []string{origin}
+					if a.bridge != nil {
+						a.bridge.RegisterToken(e.spec.ID, mod.Token(), mod)
+					}
+				}
 			}
 		}
 	}

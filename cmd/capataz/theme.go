@@ -19,19 +19,19 @@ const windowBgCSS = "#37414b"
 
 var (
 	frameBorderColor = s.RGBA(115, 118, 106, 0.45)
-	tileBg           = s.Hex("#8eb69b")
-	tileBorder       = s.RGBA(254, 215, 165, 0.20)
+	tileBg           = s.Hex("#2e333b")
+	tileBorder       = s.RGBA(255, 255, 255, 0.12)
 	tileHoverBorder  = s.Hex("#fed7a5")
-	tileTextColor    = s.Hex("#20212b")
+	tileTextColor    = s.Hex("#dedcdc")
 	badgeRingColor   = s.Hex("#37414b")
 	gearHoverBg      = s.RGBA(254, 215, 165, 0.14)
 
 	railGrad = ui.LinearGradient{
 		Angle: 180,
 		Stops: []ui.GradientStop{
-			{Color: s.Hex("#37414b"), At: 0},
-			{Color: s.Hex("#2c353f"), At: 0.6},
-			{Color: s.Hex("#20212b"), At: 1},
+			{Color: s.Hex("#2a3038"), At: 0},
+			{Color: s.Hex("#262b33"), At: 0.6},
+			{Color: s.Hex("#20242b"), At: 1},
 		},
 	}
 
@@ -47,14 +47,14 @@ var (
 	activeTileBorderGrad = ui.LinearGradient{
 		Angle: 135,
 		Stops: []ui.GradientStop{
-			{Color: s.Hex("#fed7a5"), At: 0},
-			{Color: s.Hex("#9e6752"), At: 0.6},
-			{Color: s.Hex("#534145"), At: 1},
+			{Color: s.Hex("#f4cf6a"), At: 0},
+			{Color: s.Hex("#d9ab43"), At: 0.6},
+			{Color: s.Hex("#b9882f"), At: 1},
 		},
 	}
 
-	tileShadow       = s.BoxShadow{Y: 2, Blur: 6, Color: s.RGBA(0, 0, 0, 0.30)}
-	activeTileShadow = s.BoxShadow{Y: 2, Blur: 10, Color: s.RGBA(254, 215, 165, 0.35)}
+	tileShadow       = s.BoxShadow{Y: 2, Blur: 8, Color: s.RGBA(0, 0, 0, 0.35)}
+	activeTileShadow = s.BoxShadow{Y: 0, Blur: 14, Color: s.RGBA(230, 182, 74, 0.45)}
 	frameShadow      = s.BoxShadow{Y: 2, Blur: 14, Color: s.RGBA(0, 0, 0, 0.32)}
 
 	fillStyle = s.Of(
@@ -80,20 +80,20 @@ var (
 		s.Position(s.Absolute),
 		s.Left(0),
 		s.Top(8),
-		s.Width(4),
-		s.Height(28),
+		s.Width(5),
+		s.Height(32),
 		s.Radius(0, 3, 3, 0),
 		ui.GradientFill(activeBarGrad),
 	)
 	iconWrapSt = s.Of(
 		s.Position(s.Relative),
-		s.Width(44),
-		s.Height(44),
+		s.Width(48),
+		s.Height(48),
 	)
 	iconButtonSt = s.Of(
-		s.Width(44),
-		s.Height(44),
-		s.Radius(12),
+		s.Width(48),
+		s.Height(48),
+		s.Radius(14),
 		s.Overflow(s.Clip),
 		s.Align(s.Center),
 		s.Justify(s.Center),
@@ -148,8 +148,8 @@ var (
 	)
 	quickBadgeSt = s.Of(
 		s.Position(s.Absolute),
-		s.Left(12),
-		s.Top(12),
+		s.Left(14),
+		s.Top(14),
 		s.Width(20),
 		s.Height(20),
 		s.Radius(8),

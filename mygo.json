@@ -2,7 +2,7 @@
   "name": "Capataz",
   "slug": "capataz",
   "identifier": "xyz.actitud.capataz",
-  "version": "20261224.2",
+  "version": "20261224.3",
   "main": "./cmd/capataz",
   "publisher": "EstebanForge",
   "copyright": "\u00a9 2026 EstebanForge",

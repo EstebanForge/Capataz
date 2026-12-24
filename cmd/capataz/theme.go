@@ -6,7 +6,7 @@ import (
 )
 
 // Official Capataz palette:
-// #2D4354 slate petrol (general background)
+// #38424C slate blue-grey (general background)
 // #20212B deep charcoal-indigo (elevated chrome, toolbar, cards)
 // #534145 warm plum-umber (hover/pressed)
 // #73766A sage-olive (borders, muted chrome)
@@ -15,7 +15,7 @@ import (
 // #DEDCDC warm light stone
 // #B4182D deep crimson (notification badge background)
 // #8EB69B sage green (app icon and rail service icon tile background)
-const windowBgCSS = "#2d4354"
+const windowBgCSS = "#38424c"
 
 var (
 	frameBorderColor = s.RGBA(115, 118, 106, 0.45)
@@ -23,14 +23,14 @@ var (
 	tileBorder       = s.RGBA(254, 215, 165, 0.20)
 	tileHoverBorder  = s.Hex("#fed7a5")
 	tileTextColor    = s.Hex("#20212b")
-	badgeRingColor   = s.Hex("#2d4354")
+	badgeRingColor   = s.Hex("#38424c")
 	gearHoverBg      = s.RGBA(254, 215, 165, 0.14)
 
 	railGrad = ui.LinearGradient{
 		Angle: 180,
 		Stops: []ui.GradientStop{
-			{Color: s.Hex("#2d4354"), At: 0},
-			{Color: s.Hex("#263846"), At: 0.6},
+			{Color: s.Hex("#38424c"), At: 0},
+			{Color: s.Hex("#2c353f"), At: 0.6},
 			{Color: s.Hex("#20212b"), At: 1},
 		},
 	}
@@ -278,7 +278,7 @@ var (
 
 func capatazTheme() *ui.Theme {
 	t := ui.DarkTheme()
-	t.Background = s.Hex("#2d4354")
+	t.Background = s.Hex("#38424c")
 	t.Surface = s.Hex("#20212b")
 	t.SurfaceHover = s.Hex("#534145")
 	t.SurfacePressed = s.Hex("#433438")

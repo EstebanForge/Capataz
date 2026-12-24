@@ -114,7 +114,8 @@ func ConfigPath() (string, error) {
 	return filepath.Join(dir, "Capataz", "services.json"), nil
 }
 
-// Load returns the built-in services merged with the user's services.json overrides.
+// Load returns the configured services from the user's services.json, or the
+// starter pair when the file is absent.
 func Load() ([]Spec, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -123,39 +124,41 @@ func Load() ([]Spec, error) {
 	return LoadFrom(path)
 }
 
-// LoadFrom returns the built-in services merged with overrides and custom
-// services from path. A missing file is not an error.
+// LoadFrom returns the configured services from path. The file is the sole
+// source of truth: every listed entry becomes a configured service, inheriting
+// omitted fields from the matching Catalog preset. A missing file is not an
+// error and yields Default().
 func LoadFrom(path string) ([]Spec, error) {
-	defaults := Default()
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return defaults, nil
+		return Default(), nil
 	}
 	if err != nil {
-		return defaults, err
+		return Default(), err
 	}
 	var cfg fileConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
-		return defaults, fmt.Errorf("%s: %w", path, err)
+		return Default(), fmt.Errorf("%s: %w", path, err)
 	}
 
-	byID := make(map[string]Spec, len(defaults))
-	for _, spec := range defaults {
+	catalog := Catalog()
+	byID := make(map[string]Spec, len(catalog))
+	for _, spec := range catalog {
 		byID[spec.ID] = spec
 	}
 
 	seen := make(map[string]struct{}, len(cfg.Services))
-	out := make([]Spec, 0, max(len(defaults), len(cfg.Services)))
+	out := make([]Spec, 0, len(cfg.Services))
 
 	for _, o := range cfg.Services {
 		id := strings.TrimSpace(o.ID)
 		if id == "" {
-			return defaults, fmt.Errorf("%s: service entry missing id", path)
+			return Default(), fmt.Errorf("%s: service entry missing id", path)
 		}
 		base, known := byID[id]
 		if !known {
 			if strings.TrimSpace(o.URL) == "" {
-				return defaults, fmt.Errorf("%s: unknown service %q", path, id)
+				return Default(), fmt.Errorf("%s: unknown service %q", path, id)
 			}
 			base = Spec{ID: id, Name: id}
 		}
@@ -200,12 +203,6 @@ func LoadFrom(path string) ([]Spec, error) {
 		out = append(out, base)
 	}
 
-	// Keep built-in services that were not explicitly overridden.
-	for _, spec := range defaults {
-		if _, ok := seen[spec.ID]; !ok {
-			out = append(out, spec)
-		}
-	}
 	return out, nil
 }
 

@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 const quickSwitchPreload = `(function() {
@@ -107,13 +111,37 @@ func (a *spikeApp) setupMenu() {
 		}
 	}
 	a.menuServices = items
+	navItems := []*mygo.MenuItem{
+		{
+			Label:       "Quick Switcher…",
+			Accelerator: "CmdOrCtrl+K",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.toggleSwitcher()
+			},
+		},
+		{
+			Label:       "Settings…",
+			Accelerator: "CmdOrCtrl+,",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.openSettings()
+			},
+		},
+		mygo.Separator(),
+	}
+	navItems = append(navItems, items...)
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu},
 		{Role: mygo.RoleFileMenu},
 		{Role: mygo.RoleEditMenu},
-		{Label: "Services", Submenu: items},
+		{Label: "Services", Submenu: navItems},
 		{Label: "View", Submenu: []*mygo.MenuItem{
-			{Role: mygo.RoleReload},
+			{
+				Label:       "Reload Service",
+				Accelerator: "CmdOrCtrl+R",
+				Click: func(*mygo.MenuItem, *mygo.Window) {
+					a.reloadActive()
+				},
+			},
 			{Role: mygo.RoleForceReload},
 			{Role: mygo.RoleToggleDevTools},
 			mygo.Separator(),
@@ -127,6 +155,23 @@ func (a *spikeApp) setupMenu() {
 	a.refreshMenuLabels()
 }
 
+func (a *spikeApp) registerShortcuts() {
+	digitKeys := []ui.Key{
+		ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5,
+		ui.Key6, ui.Key7, ui.Key8, ui.Key9, ui.Key0,
+	}
+	for i, key := range digitKeys {
+		slot := i + 1
+		ui.Shortcut(ui.Cmd, key, func() {
+			a.selectQuick(slot)
+		})
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyK, a.toggleSwitcher)
+	ui.Shortcut(ui.Cmd, ui.KeyR, a.reloadActive)
+	ui.Shortcut(ui.Cmd, ui.KeyComma, a.openSettings)
+	ui.Shortcut(0, ui.KeyEscape, a.handleEscape)
+}
+
 func (a *spikeApp) refreshMenuLabels() {
 	list := a.quickServices()
 	for i, item := range a.menuServices {
@@ -138,4 +183,302 @@ func (a *spikeApp) refreshMenuLabels() {
 			item.SetEnabled(false)
 		}
 	}
+}
+
+var (
+	switcherDialogSt = s.Of(
+		s.Width(440),
+		s.Padding(16),
+		s.Gap(10),
+		s.Radius(12),
+		s.Background(s.Hex("#20212b")),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(115, 118, 106, 0.65)),
+	)
+	switcherListSt = s.Of(
+		s.Width(s.Fill),
+		s.MaxHeight(320),
+		s.Gap(4),
+		s.Overflow(s.Scroll),
+	)
+	switcherHintSt = s.Of(
+		s.Padding(2, 6),
+		s.Radius(5),
+		s.Background(s.RGBA(255, 255, 255, 0.06)),
+		s.TextColor(s.Palette.TextMuted),
+		s.FontSize(11),
+	)
+	switcherBadgeSt = s.Of(
+		s.MinWidth(18),
+		s.Height(18),
+		s.Padding(0, 5),
+		s.Radius(9),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.Palette.Danger),
+	)
+
+	digitKeys = [9]ui.Key{
+		ui.Key1, ui.Key2, ui.Key3,
+		ui.Key4, ui.Key5, ui.Key6,
+		ui.Key7, ui.Key8, ui.Key9,
+	}
+)
+
+type switcherState struct {
+	open     *ui.Signal[bool]
+	query    *ui.Signal[string]
+	selected *ui.Signal[int]
+}
+
+func newSwitcherState() *switcherState {
+	return &switcherState{
+		open:     ui.NewSignal(false),
+		query:    ui.NewSignal(""),
+		selected: ui.NewSignal(0),
+	}
+}
+
+type switcherItem struct {
+	Entry *serviceEntry
+	Slot  int
+}
+
+func visibleEntries(entries []*serviceEntry) []*serviceEntry {
+	out := make([]*serviceEntry, 0, len(entries))
+	for _, e := range entries {
+		if e != nil && !e.spec.Disabled {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func visibleServiceAt(entries []*serviceEntry, oneBased int) *serviceEntry {
+	if oneBased < 1 {
+		return nil
+	}
+	vis := visibleEntries(entries)
+	if oneBased > len(vis) {
+		return nil
+	}
+	return vis[oneBased-1]
+}
+
+func filterSwitcherItems(entries []*serviceEntry, rawQuery string) []switcherItem {
+	vis := visibleEntries(entries)
+	query := strings.ToLower(strings.TrimSpace(rawQuery))
+
+	type scored struct {
+		item switcherItem
+		rank int
+		pos  int
+	}
+	matches := make([]scored, 0, len(vis))
+	for i, e := range vis {
+		slot := 0
+		if i < 9 {
+			slot = i + 1
+		}
+		if query == "" {
+			matches = append(matches, scored{item: switcherItem{Entry: e, Slot: slot}, rank: 0, pos: i})
+			continue
+		}
+		rank := matchServiceRank(e.spec.Name, e.spec.ID, query)
+		if rank < 0 {
+			continue
+		}
+		matches = append(matches, scored{item: switcherItem{Entry: e, Slot: slot}, rank: rank, pos: i})
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].rank != matches[j].rank {
+			return matches[i].rank < matches[j].rank
+		}
+		return matches[i].pos < matches[j].pos
+	})
+	out := make([]switcherItem, len(matches))
+	for i, m := range matches {
+		out[i] = m.item
+	}
+	return out
+}
+
+func matchServiceRank(name, id, query string) int {
+	ln := strings.ToLower(name)
+	li := strings.ToLower(id)
+	switch {
+	case ln == query || li == query:
+		return 0
+	case strings.HasPrefix(ln, query) || strings.HasPrefix(li, query):
+		return 1
+	case strings.Contains(ln, query) || strings.Contains(li, query):
+		return 2
+	case isSubsequence(ln, query) || isSubsequence(li, query):
+		return 3
+	default:
+		return -1
+	}
+}
+
+func isSubsequence(haystack, needle string) bool {
+	if needle == "" {
+		return true
+	}
+	nr := []rune(needle)
+	idx := 0
+	for _, r := range haystack {
+		if r == nr[idx] {
+			idx++
+			if idx == len(nr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (a *spikeApp) selectVisibleIndex(oneBased int) {
+	e := visibleServiceAt(a.railEntries.Peek(), oneBased)
+	if e == nil {
+		return
+	}
+	a.switcher.open.Set(false)
+	a.selectService(e)
+}
+
+func (a *spikeApp) toggleSwitcher() {
+	if a.switcher.open.Peek() {
+		a.switcher.open.Set(false)
+		return
+	}
+	a.switcher.query.Set("")
+	a.switcher.selected.Set(0)
+	a.switcher.open.Set(true)
+}
+
+func (a *spikeApp) reloadActive() {
+	if a.panelMode.Peek() != panelService {
+		return
+	}
+	e := ui.Untrack(a.active)
+	if e != nil && e.view != nil {
+		e.view.Page().Reload()
+	}
+}
+
+func (a *spikeApp) handleEscape() {
+	if a.aboutOpen.Peek() {
+		a.aboutOpen.Set(false)
+		return
+	}
+	if a.switcher.open.Peek() {
+		a.switcher.open.Set(false)
+		return
+	}
+	if a.panelMode.Peek() != panelService {
+		a.panelMode.Set(panelService)
+	}
+}
+
+func (a *spikeApp) moveSwitcherSelection(delta int) {
+	items := filterSwitcherItems(a.railEntries.Peek(), a.switcher.query.Peek())
+	if len(items) == 0 {
+		a.switcher.selected.Set(0)
+		return
+	}
+	cur := a.switcher.selected.Peek()
+	next := (cur + delta) % len(items)
+	if next < 0 {
+		next += len(items)
+	}
+	a.switcher.selected.Set(next)
+}
+
+func (a *spikeApp) confirmSwitcherSelection() {
+	items := filterSwitcherItems(a.railEntries.Peek(), a.switcher.query.Peek())
+	if len(items) == 0 {
+		return
+	}
+	idx := a.switcher.selected.Peek()
+	if idx < 0 || idx >= len(items) {
+		idx = 0
+	}
+	a.switcher.open.Set(false)
+	a.selectService(items[idx].Entry)
+}
+
+func (a *spikeApp) quickSwitcherDialog() {
+	ui.Dialog(a.switcher.open, func(panel ui.Element) {
+		panel.Style(switcherDialogSt).Children(func() {
+			ui.Text("Quick Switcher").Style(s.FontSize(15), s.FontWeight(s.Bold))
+			ui.TextInput(a.switcher.query).
+				Search().
+				Placeholder("Jump to a Service…").
+				OnSubmit(a.confirmSwitcherSelection).
+				OnTextKey(func(k ui.TextKey) bool {
+					switch k.Key {
+					case ui.KeyUp:
+						a.moveSwitcherSelection(-1)
+						return true
+					case ui.KeyDown:
+						a.moveSwitcherSelection(1)
+						return true
+					case ui.KeyEscape:
+						a.switcher.open.Set(false)
+						return true
+					}
+					return false
+				}).
+				Style(inputSt)
+			ui.Watch(a.switcher.query.Get, func(_, _ string) {
+				a.switcher.selected.Set(0)
+			})
+			ui.Column().Style(switcherListSt).Children(func() {
+				ui.Show(func() bool {
+					return len(filterSwitcherItems(a.railEntries.Get(), a.switcher.query.Get())) == 0
+				}, func() {
+					ui.Text("No matching Services").Style(mutedSt, s.Padding(8, 4))
+				}, func() {
+					ui.For(func() []switcherItem {
+						return filterSwitcherItems(a.railEntries.Get(), a.switcher.query.Get())
+					}, func(item switcherItem) string {
+						return item.Entry.spec.ID
+					}, func(item switcherItem) {
+						e := item.Entry
+						ui.Row().Style(s.Dynamic(func() s.Attr {
+							items := filterSwitcherItems(a.railEntries.Get(), a.switcher.query.Get())
+							idx := a.switcher.selected.Get()
+							if idx >= 0 && idx < len(items) && items[idx].Entry.spec.ID == e.spec.ID {
+								return panelRowActiveSt
+							}
+							return panelRowSt
+						})).OnClick(func() {
+							a.switcher.open.Set(false)
+							a.selectService(e)
+						}).Children(func() {
+							ui.Box().Style(miniTileSt).Children(func() {
+								ui.Show(func() bool { return e.icon.Get() != nil }, func() {
+									ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(22), s.Height(22))
+								}, func() {
+									ui.Text(initial(e.spec.Name)).Style(s.FontSize(12), s.FontWeight(s.Bold))
+								})
+							})
+							ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+								ui.Text(e.spec.Name).Style(s.FontSize(13), s.FontWeight(s.Medium))
+								ui.Text(e.spec.ID).Style(metaSt)
+							})
+							ui.Show(func() bool { return e.unread.Get() > 0 }, func() {
+								ui.Row().Style(switcherBadgeSt).Children(func() {
+									ui.Textf("%d", e.unread).Style(smallBadgeTextSt)
+								})
+							})
+							if item.Slot >= 1 && item.Slot <= 9 {
+								ui.Text(ui.ShortcutText(ui.Cmd, digitKeys[item.Slot-1])).Style(switcherHintSt)
+							}
+						})
+					})
+				})
+			})
+		})
+	})
 }

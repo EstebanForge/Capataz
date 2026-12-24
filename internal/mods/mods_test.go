@@ -436,3 +436,38 @@ func TestStoreLimits(t *testing.T) {
 		t.Fatalf("expected oversized value to be rejected")
 	}
 }
+
+func TestBuildGlobalPreloadScriptIsolation(t *testing.T) {
+	m := &Mod{
+		Manifest: Manifest{ID: "dark-scrollbars", Name: "Dark Scrollbars"},
+		Styles:   []string{"body { scrollbar-color: #555 #222; }"},
+		Scripts:  []string{"capataz.injectCSS('a { color: #fed7a5; }');"},
+		token:    "secret-token-must-not-leak",
+	}
+	got := BuildGlobalPreloadScript([]*Mod{nil, m})
+	if got == "" {
+		t.Fatal("BuildGlobalPreloadScript() returned empty string")
+	}
+	if !strings.Contains(got, `"dark-scrollbars"`) {
+		t.Fatalf("preload missing mod id: %s", got)
+	}
+	if !strings.Contains(got, "scrollbar-color") || !strings.Contains(got, "capataz.injectCSS") {
+		t.Fatalf("preload missing CSS or script body: %s", got)
+	}
+	for _, forbidden := range []string{"window.mygo", "mygoCall", "secret-token-must-not-leak", "StorageGet", "HasSecret", "HTTP"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("global preload leaked forbidden bridge symbol %q", forbidden)
+		}
+	}
+}
+
+func TestLoadByID(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	if _, err := LoadByID("../escape"); err == nil {
+		t.Fatal("expected invalid mod id to fail")
+	}
+	m, err := LoadByID("missing-mod")
+	if err != nil || m != nil {
+		t.Fatalf("LoadByID(missing) = (%v, %v), want (nil, nil)", m, err)
+	}
+}

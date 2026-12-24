@@ -100,3 +100,50 @@ func (r *Mod) BuildPreloadScript() string {
 	b.WriteString("})();\n")
 	return b.String()
 }
+
+// BuildGlobalPreloadScript wraps global mods' CSS and userscripts in isolated
+// closures receiving only { id, injectCSS }. Global mods never receive Bridge
+// RPC methods or capability tokens.
+func BuildGlobalPreloadScript(globalMods []*Mod) string {
+	var b strings.Builder
+	for _, r := range globalMods {
+		if r == nil || (len(r.Scripts) == 0 && len(r.Styles) == 0) {
+			continue
+		}
+		stylesJSON, _ := json.Marshal(r.Styles)
+		idJSON, _ := json.Marshal(r.Manifest.ID)
+
+		b.WriteString("(function() {\n")
+		b.WriteString("  'use strict';\n")
+		b.WriteString("  const injectCSS = (css) => {\n")
+		b.WriteString("    if (!css) return;\n")
+		b.WriteString("    const mount = () => {\n")
+		b.WriteString("      const style = document.createElement('style');\n")
+		b.WriteString("      style.setAttribute('data-capataz-mod', ")
+		b.Write(idJSON)
+		b.WriteString(");\n")
+		b.WriteString("      style.textContent = css;\n")
+		b.WriteString("      (document.head || document.documentElement).append(style);\n")
+		b.WriteString("    };\n")
+		b.WriteString("    if (document.documentElement) mount();\n")
+		b.WriteString("    else document.addEventListener('DOMContentLoaded', mount, { once: true });\n")
+		b.WriteString("  };\n")
+		b.WriteString("  const capataz = Object.freeze({\n")
+		b.WriteString("    id: ")
+		b.Write(idJSON)
+		b.WriteString(",\n")
+		b.WriteString("    injectCSS,\n")
+		b.WriteString("  });\n")
+		b.WriteString("  const __capatazStyles = ")
+		b.Write(stylesJSON)
+		b.WriteString(";\n")
+		b.WriteString("  for (const css of __capatazStyles) injectCSS(css);\n")
+		for _, script := range r.Scripts {
+			b.WriteString("  (function(capataz) {\n")
+			b.WriteString(script)
+			b.WriteString("\n  })(capataz);\n")
+		}
+		b.WriteString("})();\n")
+	}
+	return b.String()
+}

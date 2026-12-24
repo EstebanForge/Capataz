@@ -47,6 +47,8 @@ type spikeApp struct {
 	activeID     *ui.Signal[string]
 	cmdHeld      *ui.Signal[bool]
 	menuServices []*mygo.MenuItem
+	aboutOpen    *ui.Signal[bool]
+	switcher     *switcherState
 	panelMode    *ui.Signal[panelMode]
 	panels       *panelState
 	userAgent    string
@@ -95,6 +97,7 @@ func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
 		userAgent: cfg.EffectiveUserAgent(),
 		navigated: ui.NewSignal(0),
 		cmdHeld:   ui.NewSignal(false),
+		aboutOpen: ui.NewSignal(false),
 		status:    ui.NewSignal("Ready"),
 	}
 	entries := make([]*serviceEntry, 0, len(specs))
@@ -112,6 +115,7 @@ func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
 	}
 	app.activeID = ui.NewSignal(activeID)
 	app.panels = newPanelState(entries, cfg)
+	app.switcher = newSwitcherState()
 	return app
 }
 
@@ -191,6 +195,9 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 				}
 			}
 		}
+	}
+	if globalPreload := a.buildGlobalModsPreload(); globalPreload != "" {
+		preload += "\n" + globalPreload
 	}
 	pageOpts.PreloadScript = preload
 
@@ -472,14 +479,86 @@ func (a *spikeApp) iconButton(e *serviceEntry) {
 }
 
 func (a *spikeApp) openAbout() {
-	go func() {
-		_, _ = mygo.Dialog.Message(mygo.MessageOptions{
-			Type:    mygo.MessageInfo,
-			Title:   "About Capataz",
-			Message: "Capataz " + mygo.App.Version(),
-			Detail:  "Desktop container for web services.\nMIT OR Apache-2.0\nhttps://github.com/EstebanForge/Capataz",
+	a.aboutOpen.Set(true)
+}
+
+func (a *spikeApp) aboutDialog() {
+	ui.Dialog(a.aboutOpen, func(panel ui.Element) {
+		panel.Style(dialogCardSt).Children(func() {
+			title := "Capataz"
+			if v := strings.TrimSpace(mygo.App.Version()); v != "" {
+				title += " " + v
+			}
+			ui.Text("About Capataz").Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+			ui.Text("Desktop container for isolated web Services.").Style(mutedSt)
+			ui.Text("MIT OR Apache-2.0").Style(metaSt)
+			ui.Text("https://github.com/EstebanForge/Capataz").Style(metaSt)
+			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+				ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
+					a.aboutOpen.Set(false)
+				}).Children(func() { ui.Text("Close") })
+			})
 		})
-	}()
+	})
+}
+
+func (a *spikeApp) buildGlobalModsPreload() string {
+	ids := a.appCfg.GlobalMods
+	if len(ids) == 0 {
+		return ""
+	}
+	loaded := make([]*mods.Mod, 0, len(ids))
+	for _, rawID := range ids {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		m, err := mods.LoadByID(id)
+		if err != nil {
+			log.Printf("global_mod=%s event=mod_error err=%v", id, err)
+			continue
+		}
+		if m == nil {
+			log.Printf("global_mod=%s event=mod_missing", id)
+			continue
+		}
+		loaded = append(loaded, m)
+	}
+	return mods.BuildGlobalPreloadScript(loaded)
+}
+
+func (a *spikeApp) unloadService(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	a.mu.Lock()
+	view := e.view
+	e.view = nil
+	a.mu.Unlock()
+
+	if a.bridge != nil {
+		a.bridge.UnregisterToken(e.spec.ID)
+		if view != nil {
+			a.bridge.UnregisterPage(view.Page())
+		}
+	}
+	if view == nil {
+		return
+	}
+	a.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
+		out := make([]*serviceEntry, 0, len(cur))
+		for _, item := range cur {
+			if item.spec.ID != e.spec.ID {
+				out = append(out, item)
+			}
+		}
+		return out
+	})
+	e.pid.Set(0)
+	e.suspended.Set(false)
+	e.audible.Set(false)
+	view.Destroy()
 }
 
 func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
@@ -521,6 +600,7 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 func (a *spikeApp) view() {
 	ui.Current().SetTheme(capatazTheme())
 	watchUIModifiers(a)
+	a.registerShortcuts()
 	bar := ui.Current().TitleBar()
 	ui.Row().Style(fillStyle).Children(func() {
 		a.sidebar(bar)
@@ -530,9 +610,7 @@ func (a *spikeApp) view() {
 				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, func() {
 					a.panelHeader("Services & Mods", func() {
 						ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
-							a.panels.addPreset.Set("")
-							a.panels.addName.Set("")
-							a.panels.addURL.Set("https://")
+							a.panels.resetAddDialog()
 							a.panels.addOpen.Set(true)
 						}).Children(func() { ui.Text("+ Add Service") })
 					})
@@ -662,6 +740,8 @@ func (a *spikeApp) view() {
 				})
 			})
 		})
+		a.aboutDialog()
+		a.quickSwitcherDialog()
 	})
 }
 
@@ -821,8 +901,17 @@ func main() {
 		}
 
 		// Start with two embedded webviews and two persistent sessions per spike step 1.
-		app.ensureLoaded(app.entries[0])
-		app.ensureLoaded(app.entries[1])
+		preloaded := 0
+		for _, entry := range app.entries {
+			if entry.spec.Disabled {
+				continue
+			}
+			app.ensureLoaded(entry)
+			preloaded++
+			if preloaded == 2 {
+				break
+			}
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {

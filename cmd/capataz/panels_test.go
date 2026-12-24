@@ -1,0 +1,499 @@
+package main
+
+import (
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/EstebanForge/Capataz/internal/services"
+)
+
+// newTestApp builds the app against a throwaway user configuration
+// directory so no test reads or writes the user's real services.json,
+// sessions, or mods.
+func newTestApp(t *testing.T, specs ...services.Spec) *spikeApp {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	return newSpikeApp(specs, services.AppConfig{})
+}
+
+func alphaBeta() []services.Spec {
+	return []services.Spec{
+		{ID: "alpha", Name: "Alpha", URL: "https://alpha.example.com/"},
+		{ID: "beta", Name: "Beta", URL: "https://beta.example.com/"},
+	}
+}
+
+func mustShow(t *testing.T, texts []string, want string) {
+	t.Helper()
+	if !slices.Contains(texts, want) {
+		t.Fatalf("text %q not shown; got %q", want, texts)
+	}
+}
+
+func mustNotShow(t *testing.T, texts []string, unwanted string) {
+	t.Helper()
+	if slices.Contains(texts, unwanted) {
+		t.Fatalf("text %q still shown; got %q", unwanted, texts)
+	}
+}
+
+func TestServicesPanelTracksSignalReads(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}
+
+func TestSettingsPanelTracksSignalReads(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.settingsPanel, 900, 700)
+	t.Cleanup(tt.Close)
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+}
+
+func TestServiceDetailPaneFollowsSelection(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	mustShow(t, tt.Texts(), "Session: svc-alpha")
+	mustNotShow(t, tt.Texts(), "Session: svc-beta")
+
+	app.panels.loadEntry(app.panels.svcList.Peek()[1])
+	tt.Advance(100 * time.Millisecond)
+
+	texts := tt.Texts()
+	mustShow(t, texts, "Beta")
+	mustShow(t, texts, "Session: svc-beta")
+	mustNotShow(t, texts, "Session: svc-alpha")
+}
+
+func TestAdBlockStatusTextFollowsSignal(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.settingsPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	mustShow(t, tt.Texts(), "Not loaded yet")
+
+	app.adStatus.Set([]adListStatus{
+		{ID: "easylist", Name: "EasyList", Kept: 41, Dropped: 7, Ready: true},
+	})
+	tt.Advance(100 * time.Millisecond)
+
+	mustShow(t, tt.Texts(), "41 filters kept, 7 dropped")
+}
+
+func TestServiceDetailPaneOptionsEditor(t *testing.T) {
+	app := newTestApp(t, services.Spec{
+		ID:      "harvest",
+		Name:    "Harvest",
+		URL:     "https://{{workspace}}.harvestapp.com/",
+		Options: map[string]string{"workspace": "acme"},
+	})
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	texts := tt.Texts()
+	mustShow(t, texts, "Options")
+	mustShow(t, texts, "workspace")
+	mustShow(t, texts, "acme")
+}
+
+func TestServiceDetailPaneHidesOptionsWithoutPlaceholders(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	mustNotShow(t, tt.Texts(), "Options")
+}
+
+func TestAddServiceDialogPresetPrefill(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	app.panels.resetAddDialog()
+	app.panels.addOpen.Set(true)
+	tt.Advance(100 * time.Millisecond)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+	mustShow(t, tt.Texts(), "Custom Service")
+	mustShow(t, tt.Texts(), "https://")
+
+	app.panels.addPreset.Set("harvest")
+	tt.Advance(100 * time.Millisecond)
+
+	texts := tt.Texts()
+	mustShow(t, texts, "workspace")
+	mustShow(t, texts, "Harvest")
+	mustShow(t, texts, "https://{{workspace}}.harvestapp.com/")
+	mustShow(t, texts, "id.getharvest.com")
+
+	app.panels.addPreset.Set("jira")
+	tt.Advance(100 * time.Millisecond)
+
+	texts = tt.Texts()
+	mustShow(t, texts, "site")
+	mustShow(t, texts, "https://{{site}}.atlassian.net/")
+	mustNotShow(t, texts, "workspace")
+
+	app.panels.addPreset.Set(addPresetCustom)
+	tt.Advance(100 * time.Millisecond)
+
+	texts = tt.Texts()
+	mustShow(t, texts, "https://")
+	mustNotShow(t, texts, "workspace")
+	mustNotShow(t, texts, "Harvest")
+}
+
+func TestResetAddDialog(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	app.panels.addPreset.Set("harvest")
+	app.panels.addName.Set("Stale")
+	app.panels.addURL.Set("https://stale.example.com/")
+	app.panels.addHosts.Set("stale.example.com")
+	app.panels.addOptionSignal("workspace").Set("stale")
+
+	app.panels.resetAddDialog()
+
+	if got := app.panels.addPreset.Peek(); got != addPresetCustom {
+		t.Errorf("preset = %q, want %q", got, addPresetCustom)
+	}
+	if got := app.panels.addName.Peek(); got != "" {
+		t.Errorf("name = %q, want empty", got)
+	}
+	if got := app.panels.addURL.Peek(); got != "https://" {
+		t.Errorf("URL = %q, want https://", got)
+	}
+	if got := app.panels.addHosts.Peek(); got != "" {
+		t.Errorf("hosts = %q, want empty", got)
+	}
+	if got := app.panels.addOptionValue("workspace"); got != "" {
+		t.Errorf("workspace = %q, want empty", got)
+	}
+	if got := app.panels.addPlaceholders.Peek(); got != nil {
+		t.Errorf("placeholders = %v, want none", got)
+	}
+}
+
+func TestAllocServiceID(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"})
+
+	if got := app.allocServiceID("gmail"); got != "gmail-2" {
+		t.Errorf("allocServiceID(gmail) = %q, want gmail-2", got)
+	}
+	e := app.newEntry(services.Spec{ID: "gmail-2", Name: "Gmail", URL: "https://mail.google.com/"})
+	if got := app.allocServiceID("gmail"); got != "gmail-3" {
+		t.Errorf("allocServiceID(gmail) = %q, want gmail-3", got)
+	}
+	if got := app.allocServiceID("whatsapp"); got != "whatsapp" {
+		t.Errorf("allocServiceID(whatsapp) = %q, want whatsapp", got)
+	}
+	if got := e.session.Name(); got != "svc-gmail-2" {
+		t.Errorf("session name = %q, want svc-gmail-2", got)
+	}
+	if got := e.spec.SessionName(); got != "svc-gmail-2" {
+		t.Errorf("spec.SessionName() = %q, want svc-gmail-2", got)
+	}
+}
+
+func TestEditedOptions(t *testing.T) {
+	app := newTestApp(t, services.Spec{
+		ID:  "harvest",
+		URL: "https://{{workspace}}.harvestapp.com/",
+	})
+	ps := app.panels
+	ps.editOptionSignal("workspace").Set("  acme ")
+
+	opts := ps.editedOptions("https://{{workspace}}.harvestapp.com/", nil)
+	if got := opts["workspace"]; got != "acme" {
+		t.Errorf("workspace = %q, want acme", got)
+	}
+	if opts := ps.editedOptions("https://plain.example.com/", opts); opts != nil {
+		t.Errorf("editedOptions without placeholders = %v, want nil", opts)
+	}
+	prev := map[string]string{"keep": "me"}
+	opts = ps.editedOptions("https://{{keep}}.example.com/", prev)
+	if got := opts["keep"]; got != "me" {
+		t.Errorf("keep = %q, want me (previous value kept without a signal)", got)
+	}
+}
+
+func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {
+	// The icon loader runs as a goroutine and writes to the cache dir on
+	// fetch success, so keep it off the user's real cache.
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	addPreset := func(presetID, optionValue string) {
+		app.panels.resetAddDialog()
+		app.panels.addOpen.Set(true)
+		tt.Advance(100 * time.Millisecond)
+		app.panels.addPreset.Set(presetID)
+		tt.Advance(100 * time.Millisecond)
+		if optionValue != "" {
+			for _, name := range app.panels.addPlaceholders.Peek() {
+				app.panels.addOptionSignal(name).Set(optionValue)
+			}
+		}
+		app.confirmAddService()
+		tt.Advance(100 * time.Millisecond)
+	}
+
+	addPreset("gmail", "")
+	addPreset("gmail", "")
+	addPreset("asana-harvest", "")
+	addPreset("harvest", "acme")
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads: %v", u)
+	}
+
+	gmail := app.byID["gmail"]
+	if gmail == nil {
+		t.Fatalf("first gmail add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
+	}
+	if got := gmail.session.Name(); got != "svc-gmail" {
+		t.Errorf("gmail session = %q, want svc-gmail", got)
+	}
+	harvest := app.byID["harvest"]
+	if harvest == nil {
+		t.Fatalf("harvest add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
+	}
+	if got := harvest.session.Name(); got != "svc-harvest" {
+		t.Errorf("harvest session = %q, want svc-harvest", got)
+	}
+	if got := harvest.spec.ResolvedURL(); got != "https://acme.harvestapp.com/" {
+		t.Errorf("harvest resolved URL = %q, want https://acme.harvestapp.com/", got)
+	}
+	if !slices.Equal(harvest.spec.InAppHosts, []string{"id.getharvest.com"}) {
+		t.Errorf("harvest in-app hosts = %v, want [id.getharvest.com]", harvest.spec.InAppHosts)
+	}
+
+	if got := app.byID["gmail-2"].session.Name(); got != "svc-gmail-2" {
+		t.Errorf("gmail-2 session = %q, want svc-gmail-2", got)
+	}
+	// asana-harvest differs from its display name, so it only lands on
+	// the canonical preset ID when the preset wins over slugify(name).
+	asana := app.byID["asana-harvest"]
+	if asana == nil {
+		t.Fatalf("asana add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
+	}
+	if got := asana.session.Name(); got != "svc-asana-harvest" {
+		t.Errorf("asana session = %q, want svc-asana-harvest", got)
+	}
+
+	path, err := services.ConfigPath()
+	if err != nil {
+		t.Fatalf("config path: %v", err)
+	}
+	specs, err := services.LoadFrom(path)
+	if err != nil {
+		t.Fatalf("reload services: %v", err)
+	}
+	ids := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		ids = append(ids, spec.ID)
+	}
+	if want := []string{"alpha", "beta", "gmail", "gmail-2", "asana-harvest", "harvest"}; !slices.Equal(ids, want) {
+		t.Errorf("services.json IDs = %v, want %v", ids, want)
+	}
+
+	// The detail pane follows the newly added service, and the harvest
+	// URL template brings up its Options editor with the value just set.
+	mustShow(t, tt.Texts(), "Session: svc-harvest")
+	mustShow(t, tt.Texts(), "workspace")
+	mustShow(t, tt.Texts(), "acme")
+}
+
+func TestRevokeTokenOnSave(t *testing.T) {
+	harvest := func(opts map[string]string) services.Spec {
+		return services.Spec{
+			ID:      "harvest",
+			URL:     "https://{{workspace}}.harvestapp.com/",
+			Options: opts,
+		}
+	}
+	cases := []struct {
+		name string
+		old  services.Spec
+		cur  services.Spec
+		want bool
+	}{
+		{
+			name: "unchanged",
+			old:  harvest(map[string]string{"workspace": "acme"}),
+			cur:  harvest(map[string]string{"workspace": "acme"}),
+			want: false,
+		},
+		{
+			name: "option edit moves the resolved origin while the template is identical",
+			old:  harvest(map[string]string{"workspace": "acme"}),
+			cur:  harvest(map[string]string{"workspace": "x@evil.com/"}),
+			want: true,
+		},
+		{
+			name: "option resolved after being unset",
+			old:  harvest(nil),
+			cur:  harvest(map[string]string{"workspace": "acme"}),
+			want: true,
+		},
+		{
+			name: "URL template change",
+			old:  harvest(nil),
+			cur:  services.Spec{ID: "harvest", URL: "https://example.com/"},
+			want: true,
+		},
+		{
+			name: "service disabled",
+			old:  services.Spec{ID: "a", URL: "https://a.example.com/"},
+			cur:  services.Spec{ID: "a", URL: "https://a.example.com/", Disabled: true},
+			want: true,
+		},
+		{
+			name: "mod disabled",
+			old:  services.Spec{ID: "a", URL: "https://a.example.com/"},
+			cur:  services.Spec{ID: "a", URL: "https://a.example.com/", ModDisabled: true},
+			want: true,
+		},
+		{
+			name: "name only",
+			old:  services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"},
+			cur:  services.Spec{ID: "a", Name: "B", URL: "https://a.example.com/"},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		if got := revokeTokenOnSave(tc.old, tc.cur); got != tc.want {
+			t.Errorf("%s: revokeTokenOnSave = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestSaveSelectedServicePersistsOptions(t *testing.T) {
+	app := newTestApp(t, services.Spec{
+		ID:      "harvest",
+		Name:    "Harvest",
+		URL:     "https://{{workspace}}.harvestapp.com/",
+		Options: map[string]string{"workspace": "old"},
+	})
+
+	app.panels.editOptionSignal("workspace").Set("acme")
+	app.saveSelectedService()
+
+	e := app.byID["harvest"]
+	if got := e.spec.Options["workspace"]; got != "acme" {
+		t.Fatalf("spec option = %q, want acme", got)
+	}
+	if got := e.spec.ResolvedURL(); got != "https://acme.harvestapp.com/" {
+		t.Fatalf("resolved URL = %q, want https://acme.harvestapp.com/", got)
+	}
+
+	path, err := services.ConfigPath()
+	if err != nil {
+		t.Fatalf("config path: %v", err)
+	}
+	specs, err := services.LoadFrom(path)
+	if err != nil {
+		t.Fatalf("reload services: %v", err)
+	}
+	var saved *services.Spec
+	for i := range specs {
+		if specs[i].ID == "harvest" {
+			saved = &specs[i]
+		}
+	}
+	if saved == nil {
+		t.Fatalf("harvest missing from %v", specs)
+	}
+	if got := saved.Options["workspace"]; got != "acme" {
+		t.Errorf("services.json option = %q, want acme", got)
+	}
+	if got := saved.ResolvedURL(); got != "https://acme.harvestapp.com/" {
+		t.Errorf("services.json resolved URL = %q, want https://acme.harvestapp.com/", got)
+	}
+}
+
+func TestNeedsReloadOnSave(t *testing.T) {
+	base := services.Spec{
+		ID:      "harvest",
+		Name:    "Harvest",
+		URL:     "https://{{workspace}}.harvestapp.com/",
+		Options: map[string]string{"workspace": "one"},
+	}
+	renamed := base
+	renamed.Name = "Harvest Work"
+	if needsReloadOnSave(base, renamed) {
+		t.Fatal("rename alone should not trigger reload")
+	}
+	optChanged := base
+	optChanged.Options = map[string]string{"workspace": "two"}
+	if !needsReloadOnSave(base, optChanged) {
+		t.Fatal("option change should trigger reload")
+	}
+	uaChanged := base
+	uaChanged.UserAgent = "CustomUA/1.0"
+	if !needsReloadOnSave(base, uaChanged) {
+		t.Fatal("user agent change should trigger reload")
+	}
+	modToggled := base
+	modToggled.ModDisabled = true
+	if !needsReloadOnSave(base, modToggled) {
+		t.Fatal("mod toggle should trigger reload")
+	}
+}
+
+func TestHideOrRemoveActiveSwitchesToNextEnabled(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"},
+		services.Spec{ID: "hidden", Name: "Hidden", URL: "https://hidden.example.com/", Disabled: true},
+		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
+	)
+	app.activeID.Set("gmail")
+	app.panels.loadEntry(app.byID["gmail"])
+	app.panels.editEnabled.Set(false)
+	app.saveSelectedService()
+
+	if got := app.activeID.Peek(); got != "jira" {
+		t.Fatalf("after hiding active, activeID = %q, want jira", got)
+	}
+
+	app.panels.removeTargetID.Set("jira")
+	app.confirmRemoveService()
+	if got := app.activeID.Peek(); got != "" {
+		t.Fatalf("after removing last enabled service, activeID = %q, want empty", got)
+	}
+}
+
+func TestAboutDialogRendersWithoutUntrackedReads(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.view, 900, 700)
+	t.Cleanup(tt.Close)
+
+	app.openAbout()
+	tt.Advance(50 * time.Millisecond)
+	if !app.aboutOpen.Peek() {
+		t.Fatal("openAbout() did not open dialog")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads with about dialog open: %v", u)
+	}
+	mustShow(t, tt.Texts(), "About Capataz")
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(50 * time.Millisecond)
+	if app.aboutOpen.Peek() {
+		t.Fatal("Escape did not close about dialog")
+	}
+}

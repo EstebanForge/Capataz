@@ -1,0 +1,128 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/EstebanForge/Capataz/internal/services"
+)
+
+func TestVisibleServiceAtSkipsDisabled(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"},
+		services.Spec{ID: "whatsapp", Name: "WhatsApp", URL: "https://web.whatsapp.com/", Disabled: true},
+		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
+	)
+
+	if got := visibleServiceAt(app.railEntries.Peek(), 0); got != nil {
+		t.Fatalf("slot 0 = %v, want nil", got.spec.ID)
+	}
+	if got := visibleServiceAt(app.railEntries.Peek(), 1); got == nil || got.spec.ID != "gmail" {
+		t.Fatalf("slot 1 = %v, want gmail", got)
+	}
+	if got := visibleServiceAt(app.railEntries.Peek(), 2); got == nil || got.spec.ID != "jira" {
+		t.Fatalf("slot 2 = %v, want jira (skipping disabled whatsapp)", got)
+	}
+	if got := visibleServiceAt(app.railEntries.Peek(), 3); got != nil {
+		t.Fatalf("slot 3 = %v, want nil", got.spec.ID)
+	}
+}
+
+func TestFilterSwitcherItemsRankingAndDisabled(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"},
+		services.Spec{ID: "google-calendar", Name: "Google Calendar", URL: "https://calendar.google.com/"},
+		services.Spec{ID: "google-chat", Name: "Google Chat", URL: "https://chat.google.com/"},
+		services.Spec{ID: "discord", Name: "Discord", URL: "https://discord.com/app", Disabled: true},
+		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
+	)
+	entries := app.railEntries.Peek()
+
+	all := filterSwitcherItems(entries, "")
+	if len(all) != 4 {
+		t.Fatalf("empty query returned %d items, want 4 visible", len(all))
+	}
+	if all[3].Entry.spec.ID != "jira" || all[3].Slot != 4 {
+		t.Fatalf("last visible item = %+v, want jira at slot 4", all[3])
+	}
+
+	exact := filterSwitcherItems(entries, "JIRA")
+	if len(exact) != 1 || exact[0].Entry.spec.ID != "jira" {
+		t.Fatalf("exact query = %+v, want [jira]", exact)
+	}
+
+	subseq := filterSwitcherItems(entries, "gch")
+	if len(subseq) != 1 || subseq[0].Entry.spec.ID != "google-chat" {
+		t.Fatalf("subsequence query = %+v, want [google-chat]", subseq)
+	}
+
+	none := filterSwitcherItems(entries, "discord")
+	if len(none) != 0 {
+		t.Fatalf("disabled service matched: %+v", none)
+	}
+}
+
+func TestShortcutsSwitchAndEscape(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"},
+		services.Spec{ID: "slack", Name: "Slack", URL: "https://app.slack.com/client"},
+		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
+	)
+	tt := ui.NewTester(app.view, 1000, 700)
+	t.Cleanup(tt.Close)
+
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads in view: %v", u)
+	}
+
+	tt.Key(ui.Cmd, ui.Key2)
+	tt.Advance(50 * time.Millisecond)
+	if got := app.activeID.Peek(); got != "slack" {
+		t.Fatalf("Cmd+2 activeID = %q, want slack", got)
+	}
+
+	tt.Key(ui.Cmd, ui.KeyComma)
+	tt.Advance(50 * time.Millisecond)
+	if got := app.panelMode.Peek(); got != panelSettings {
+		t.Fatalf("Cmd+, panelMode = %q, want settings", got)
+	}
+
+	tt.Key(0, ui.KeyEscape)
+	tt.Advance(50 * time.Millisecond)
+	if got := app.panelMode.Peek(); got != panelService {
+		t.Fatalf("Escape panelMode = %q, want service", got)
+	}
+}
+
+func TestQuickSwitcherOpenFilterAndSelect(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"},
+		services.Spec{ID: "slack", Name: "Slack", URL: "https://app.slack.com/client"},
+		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
+	)
+	tt := ui.NewTester(app.view, 1000, 700)
+	t.Cleanup(tt.Close)
+
+	tt.Key(ui.Cmd, ui.KeyK)
+	tt.Advance(50 * time.Millisecond)
+	if !app.switcher.open.Peek() {
+		t.Fatal("Cmd+K did not open quick switcher")
+	}
+	if u := tt.Untracked(); len(u) > 0 {
+		t.Fatalf("untracked reads with quick switcher open: %v", u)
+	}
+
+	app.moveSwitcherSelection(1)
+	app.moveSwitcherSelection(1)
+	app.confirmSwitcherSelection()
+	tt.Advance(50 * time.Millisecond)
+
+	if app.switcher.open.Peek() {
+		t.Fatal("quick switcher remained open after confirm")
+	}
+	if got := app.activeID.Peek(); got != "jira" {
+		t.Fatalf("activeID = %q, want jira", got)
+	}
+}

@@ -98,6 +98,12 @@ func BaseDir() (string, error) {
 	return filepath.Join(dir, "Capataz", "mods"), nil
 }
 
+// LoadByID loads the mod directory named id under BaseDir.
+// It returns (nil, nil) when no mod with that ID exists.
+func LoadByID(id string) (*Mod, error) {
+	return LoadForService(id)
+}
+
 // LoadForService loads the mod for serviceID if its directory exists.
 // It returns (nil, nil) when no mod is installed for that service.
 func LoadForService(serviceID string) (*Mod, error) {

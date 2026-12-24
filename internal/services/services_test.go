@@ -9,14 +9,17 @@ import (
 
 func TestDefaultServices(t *testing.T) {
 	list := Default()
-	if len(list) != 6 {
-		t.Fatalf("got %d services, want 6", len(list))
+	if len(list) != 2 {
+		t.Fatalf("got %d services, want the starter pair of 2", len(list))
 	}
-
+	want := []struct{ id, name, url string }{
+		{"gmail", "Gmail", "https://mail.google.com/"},
+		{"whatsapp", "WhatsApp", "https://web.whatsapp.com/"},
+	}
 	seenID := make(map[string]bool, len(list))
-	for _, svc := range list {
-		if svc.ID == "" || svc.Name == "" || svc.URL == "" {
-			t.Fatalf("service has empty required field: %+v", svc)
+	for i, svc := range list {
+		if svc.ID != want[i].id || svc.Name != want[i].name || svc.URL != want[i].url {
+			t.Fatalf("service %d = %+v, want id %q name %q url %q", i, svc, want[i].id, want[i].name, want[i].url)
 		}
 		if seenID[svc.ID] {
 			t.Fatalf("duplicate service id: %q", svc.ID)
@@ -28,9 +31,58 @@ func TestDefaultServices(t *testing.T) {
 		if got := svc.EffectiveUserAgent(""); got != SafariMacUserAgent {
 			t.Fatalf("%s user agent = %q, want %q", svc.ID, got, SafariMacUserAgent)
 		}
-		if svc.ID == "harvest" && svc.ResolvedURL() != "" {
-			t.Fatalf("harvest url without workspace = %q, want empty", svc.ResolvedURL())
+	}
+}
+
+func TestCatalog(t *testing.T) {
+	catalog := Catalog()
+	if len(catalog) != 19 {
+		t.Fatalf("got %d presets, want 19", len(catalog))
+	}
+	wantIDs := []string{
+		"whatsapp", "telegram", "slack", "discord", "gmail", "outlook",
+		"microsoft-teams", "notion", "todoist", "trello", "harvest",
+		"asana-harvest", "jira", "github", "google-calendar", "google-drive",
+		"google-chat", "gemini", "bitbucket",
+	}
+	seen := make(map[string]bool, len(catalog))
+	for i, svc := range catalog {
+		if svc.ID != wantIDs[i] {
+			t.Fatalf("preset %d id = %q, want %q", i, svc.ID, wantIDs[i])
 		}
+		if svc.Name == "" || svc.URL == "" {
+			t.Fatalf("preset %s has empty required field: %+v", svc.ID, svc)
+		}
+		if !strings.HasPrefix(svc.URL, "https://") {
+			t.Fatalf("preset %s url %q is not HTTPS", svc.ID, svc.URL)
+		}
+		if seen[svc.ID] {
+			t.Fatalf("duplicate preset id: %q", svc.ID)
+		}
+		seen[svc.ID] = true
+	}
+}
+
+func TestPlaceholders(t *testing.T) {
+	if got := Placeholders("https://{{workspace}}.harvestapp.com/"); len(got) != 1 || got[0] != "workspace" {
+		t.Fatalf("Placeholders() = %v, want [workspace]", got)
+	}
+	if got := Placeholders("https://{{site}}.atlassian.net/"); len(got) != 1 || got[0] != "site" {
+		t.Fatalf("Placeholders() = %v, want [site]", got)
+	}
+	if got := Placeholders("https://{{region}}.example.com/{{page}}"); len(got) != 2 || got[0] != "region" || got[1] != "page" {
+		t.Fatalf("Placeholders() = %v, want [region page]", got)
+	}
+	if got := Placeholders("https://{{site}}.example.com/{{site}}/home"); len(got) != 1 || got[0] != "site" {
+		t.Fatalf("repeated placeholder = %v, want [site] once", got)
+	}
+	got := Placeholders("https://mail.google.com/")
+	if got == nil || len(got) != 0 {
+		t.Fatalf("Placeholders() = %v, want empty non-nil", got)
+	}
+	spec := Spec{URL: "https://{{site}}.atlassian.net/"}
+	if got := spec.Placeholders(); len(got) != 1 || got[0] != "site" {
+		t.Fatalf("Spec.Placeholders() = %v, want [site]", got)
 	}
 }
 
@@ -75,6 +127,66 @@ func TestLoadFromMissingFile(t *testing.T) {
 	}
 	if len(specs) != len(Default()) {
 		t.Fatalf("got %d services, want %d", len(specs), len(Default()))
+	}
+	if len(specs) != 2 || specs[0].ID != "gmail" || specs[1].ID != "whatsapp" {
+		t.Fatalf("got %+v, want the starter pair", specs)
+	}
+}
+
+func TestLoadFromDoesNotReAddMissingBuiltins(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	if err := os.WriteFile(path, []byte(`{"services":[{"id":"gmail"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != 1 || specs[0].ID != "gmail" {
+		t.Fatalf("got %+v, want only gmail", specs)
+	}
+	if specs[0].Name != "Gmail" || specs[0].URL != "https://mail.google.com/" {
+		t.Fatalf("gmail = %+v, want name and url inherited from Catalog", specs[0])
+	}
+}
+
+func TestLoadFromInheritsCatalogURLTemplate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	if err := os.WriteFile(path, []byte(`{"services":[{"id":"harvest","options":{"workspace":"acme"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != 1 || specs[0].ID != "harvest" {
+		t.Fatalf("got %+v, want only harvest", specs)
+	}
+	if got := specs[0].ResolvedURL(); got != "https://acme.harvestapp.com/" {
+		t.Fatalf("harvest url = %q, want https://acme.harvestapp.com/", got)
+	}
+}
+
+func TestLoadFromURLOverrideKeepsCatalogName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	if err := os.WriteFile(path, []byte(`{"services":[{"id":"slack","url":"https://acme.slack.com/"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != 1 || specs[0].ID != "slack" {
+		t.Fatalf("got %+v, want only slack", specs)
+	}
+	if specs[0].Name != "Slack" {
+		t.Fatalf("slack name = %q, want Slack inherited from Catalog", specs[0].Name)
+	}
+	if specs[0].URL != "https://acme.slack.com/" {
+		t.Fatalf("slack url = %q, want the override", specs[0].URL)
 	}
 }
 
@@ -289,26 +401,6 @@ func TestSpecInAppAllowed(t *testing.T) {
 	}
 	if spec.InAppAllowed("https://github.com/EstebanForge/Capataz") {
 		t.Fatalf("expected external host to open in OS browser")
-	}
-}
-
-func TestPopularPresets(t *testing.T) {
-	presets := PopularPresets()
-	if len(presets) != 16 {
-		t.Fatalf("PopularPresets() = %d, want 16", len(presets))
-	}
-	seen := map[string]bool{}
-	for _, p := range presets {
-		if p.ID == "" || p.Name == "" || !strings.HasPrefix(p.URL, "https://") {
-			t.Fatalf("invalid preset %+v", p)
-		}
-		if seen[p.ID] {
-			t.Fatalf("duplicate preset id %q", p.ID)
-		}
-		seen[p.ID] = true
-		if _, ok := PresetByID(p.ID); !ok {
-			t.Fatalf("PresetByID(%q) not found", p.ID)
-		}
 	}
 }
 

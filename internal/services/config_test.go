@@ -67,8 +67,8 @@ func TestSaveAndLoadServicesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadFrom() error: %v", err)
 	}
-	if len(got) < 2 {
-		t.Fatalf("len(got) = %d, want >= 2", len(got))
+	if len(got) != 3 {
+		t.Fatalf("len(got) = %d, want exactly the 3 listed services", len(got))
 	}
 	if got[0].ID != "linear" || got[0].Name != "Linear" || !got[0].ModDisabled {
 		t.Fatalf("got[0] = %+v, want custom linear with ModDisabled=true", got[0])

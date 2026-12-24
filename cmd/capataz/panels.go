@@ -27,6 +27,9 @@ const (
 	panelSettings panelMode = "settings"
 )
 
+// addPresetCustom is the add-service dialog preset value for manual entry.
+const addPresetCustom = "custom"
+
 var (
 	slugStripRe = regexp.MustCompile(`[^a-z0-9_-]+`)
 
@@ -162,12 +165,16 @@ type panelState struct {
 	editEnabled    *ui.Signal[bool]
 	editModEnabled *ui.Signal[bool]
 	editAdBlock    *ui.Signal[bool]
+	editOpts       map[string]*ui.Signal[string]
 
 	// Add-service dialog fields.
-	addOpen   *ui.Signal[bool]
-	addPreset *ui.Signal[string]
-	addName   *ui.Signal[string]
-	addURL    *ui.Signal[string]
+	addOpen         *ui.Signal[bool]
+	addPreset       *ui.Signal[string]
+	addName         *ui.Signal[string]
+	addURL          *ui.Signal[string]
+	addHosts        *ui.Signal[string]
+	addPlaceholders *ui.Signal[[]string]
+	addOpts         map[string]*ui.Signal[string]
 
 	// Remove-service confirmation dialog fields.
 	removeOpen        *ui.Signal[bool]
@@ -203,10 +210,14 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState 
 		editEnabled:       ui.NewSignal(true),
 		editModEnabled:    ui.NewSignal(true),
 		editAdBlock:       ui.NewSignal(cfg.AdBlockEnabled()),
+		editOpts:          make(map[string]*ui.Signal[string]),
 		addOpen:           ui.NewSignal(false),
-		addPreset:         ui.NewSignal(""),
+		addPreset:         ui.NewSignal(addPresetCustom),
 		addName:           ui.NewSignal(""),
 		addURL:            ui.NewSignal("https://"),
+		addHosts:          ui.NewSignal(""),
+		addPlaceholders:   ui.NewSignalFunc[[]string](nil, nil),
+		addOpts:           make(map[string]*ui.Signal[string]),
 		removeOpen:        ui.NewSignal(false),
 		removeDeleteData:  ui.NewSignal(false),
 		removeTargetID:    ui.NewSignal(""),
@@ -243,6 +254,116 @@ func (ps *panelState) loadEntry(e *serviceEntry) {
 	ps.editEnabled.Set(!e.spec.Disabled)
 	ps.editModEnabled.Set(!e.spec.ModDisabled)
 	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(ps.adBlockGlobal))
+	for _, sig := range ps.editOpts {
+		sig.Set("")
+	}
+	for _, name := range e.spec.Placeholders() {
+		ps.editOptionSignal(name).Set(e.spec.Options[name])
+	}
+}
+
+// editOptionSignal returns the editor signal for one URL placeholder,
+// making it on first use so its input can bind to it.
+func (ps *panelState) editOptionSignal(name string) *ui.Signal[string] {
+	if sig, ok := ps.editOpts[name]; ok {
+		return sig
+	}
+	sig := ui.NewSignal("")
+	ps.editOpts[name] = sig
+	return sig
+}
+
+// editedOptions collects the option values for the placeholders of
+// rawURL, falling back to prev where no editor signal exists.
+func (ps *panelState) editedOptions(rawURL string, prev map[string]string) map[string]string {
+	names := services.Placeholders(rawURL)
+	if len(names) == 0 {
+		return nil
+	}
+	opts := make(map[string]string, len(names))
+	for _, name := range names {
+		if sig, ok := ps.editOpts[name]; ok {
+			opts[name] = strings.TrimSpace(sig.Peek())
+			continue
+		}
+		if v, ok := prev[name]; ok {
+			opts[name] = v
+		}
+	}
+	return opts
+}
+
+// addOptionSignal returns the add-dialog signal for one URL placeholder,
+// making it on first use so its input can bind to it.
+func (ps *panelState) addOptionSignal(name string) *ui.Signal[string] {
+	if sig, ok := ps.addOpts[name]; ok {
+		return sig
+	}
+	sig := ui.NewSignal("")
+	ps.addOpts[name] = sig
+	return sig
+}
+
+func (ps *panelState) addOptionValue(name string) string {
+	if sig, ok := ps.addOpts[name]; ok {
+		return strings.TrimSpace(sig.Peek())
+	}
+	return ""
+}
+
+// resetAddDialog returns the add-service dialog to its blank state: the
+// preset back to Custom Service, the fields to manual-entry defaults.
+func (ps *panelState) resetAddDialog() {
+	ps.addPreset.Set(addPresetCustom)
+	ps.applyAddPreset(addPresetCustom)
+}
+
+// applyAddPreset pre-fills the add-service dialog with the preset's
+// values, or with the manual-entry defaults for Custom Service.
+func (ps *panelState) applyAddPreset(presetID string) {
+	ps.addName.Set("")
+	ps.addURL.Set("https://")
+	ps.addHosts.Set("")
+	ps.addPlaceholders.Set(nil)
+	for _, sig := range ps.addOpts {
+		sig.Set("")
+	}
+	if presetID == addPresetCustom {
+		return
+	}
+	if spec, ok := catalogPreset(presetID); ok {
+		ps.addName.Set(spec.Name)
+		ps.addURL.Set(spec.URL)
+		ps.addHosts.Set(strings.Join(spec.InAppHosts, ", "))
+		ps.addPlaceholders.Set(spec.Placeholders())
+	}
+}
+
+func catalogPreset(id string) (services.Spec, bool) {
+	for _, spec := range services.Catalog() {
+		if spec.ID == id {
+			return spec, true
+		}
+	}
+	return services.Spec{}, false
+}
+
+func addPresetOptions() []string {
+	opts := []string{addPresetCustom}
+	for _, spec := range services.Catalog() {
+		opts = append(opts, spec.ID)
+	}
+	return opts
+}
+
+func addPresetName(id string) string {
+	if id == addPresetCustom {
+		return "Custom Service"
+	}
+	if spec, ok := catalogPreset(id); ok {
+		return spec.Name
+	}
+	return id
 }
 
 func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
@@ -340,7 +461,7 @@ func (a *spikeApp) saveSelectedService() {
 	if e == nil {
 		return
 	}
-	oldURL, oldDisabled, oldModDisabled := e.spec.URL, e.spec.Disabled, e.spec.ModDisabled
+	oldSpec := e.spec
 	e.spec.Name = strings.TrimSpace(a.panels.editName.Peek())
 	if e.spec.Name == "" {
 		e.spec.Name = e.spec.ID
@@ -348,6 +469,7 @@ func (a *spikeApp) saveSelectedService() {
 	e.spec.URL = strings.TrimSpace(a.panels.editURL.Peek())
 	e.spec.UserAgent = strings.TrimSpace(a.panels.editUA.Peek())
 	e.spec.InAppHosts = splitCSV(a.panels.editHosts.Peek())
+	e.spec.Options = a.panels.editedOptions(e.spec.URL, e.spec.Options)
 	e.spec.Disabled = !a.panels.editEnabled.Peek()
 	e.spec.ModDisabled = !a.panels.editModEnabled.Peek()
 	adBlock := a.panels.editAdBlock.Peek()
@@ -359,32 +481,78 @@ func (a *spikeApp) saveSelectedService() {
 	}
 	a.panels.svcList.Set(append([]*serviceEntry(nil), a.panels.svcList.Peek()...))
 	a.saveAllSpecs("Saved " + e.spec.Name + " to services.json")
-	if a.bridge != nil && (e.spec.URL != oldURL || (e.spec.Disabled && !oldDisabled) || (e.spec.ModDisabled && !oldModDisabled)) {
+	if a.bridge != nil && revokeTokenOnSave(oldSpec, e.spec) {
 		a.bridge.UnregisterToken(e.spec.ID)
+	}
+	if e.spec.Disabled && a.activeID.Peek() == e.spec.ID {
+		a.activeID.Set(firstEnabledID(a.panels.svcList.Peek()))
+	}
+	if e.view != nil && (e.spec.Disabled || needsReloadOnSave(oldSpec, e.spec)) {
+		a.unloadService(e)
+		if !e.spec.Disabled && a.activeID.Peek() == e.spec.ID {
+			a.ensureLoaded(e)
+		}
 	}
 	a.applyAdBlockToPages(false)
 }
 
-func (a *spikeApp) addCustomService(name, rawURL, presetID string) {
-	name = strings.TrimSpace(name)
-	rawURL = strings.TrimSpace(rawURL)
+func needsReloadOnSave(old, cur services.Spec) bool {
+	return old.URL != cur.URL ||
+		old.ResolvedURL() != cur.ResolvedURL() ||
+		old.UserAgent != cur.UserAgent ||
+		old.ModDisabled != cur.ModDisabled
+}
+
+func firstEnabledID(entries []*serviceEntry) string {
+	for _, e := range entries {
+		if e != nil && !e.spec.Disabled {
+			return e.spec.ID
+		}
+	}
+	return ""
+}
+
+// revokeTokenOnSave reports whether saving cur in place of old must drop
+// the service's capability token. The resolved URL must be compared as
+// well as the template: an option value can move the page to another
+// origin while the URL template stays byte-identical.
+func revokeTokenOnSave(old, cur services.Spec) bool {
+	return old.URL != cur.URL ||
+		old.ResolvedURL() != cur.ResolvedURL() ||
+		(cur.Disabled && !old.Disabled) ||
+		(cur.ModDisabled && !old.ModDisabled)
+}
+
+func (a *spikeApp) confirmAddService() {
+	presetID := a.panels.addPreset.Peek()
+	name := strings.TrimSpace(a.panels.addName.Peek())
+	rawURL := strings.TrimSpace(a.panels.addURL.Peek())
 	if name == "" || rawURL == "" {
 		a.status.Set("Name and URL are required")
 		return
 	}
 	base := slugify(name)
-	id := base
-	a.mu.Lock()
-	for i := 2; ; i++ {
-		if _, exists := a.byID[id]; !exists {
-			break
-		}
-		id = fmt.Sprintf("%s-%d", base, i)
+	if _, ok := catalogPreset(presetID); ok {
+		// The canonical preset ID keeps the mods/<id>/ directory attached
+		// and yields svc-<id> sessions for every instance of the Service.
+		base = presetID
 	}
-	a.mu.Unlock()
-	spec := services.Spec{ID: id, Name: name, URL: rawURL}
-	if p, ok := services.PresetByID(presetID); ok && p.Name == name && p.URL == rawURL {
-		spec.InAppHosts = append([]string(nil), p.InAppHosts...)
+	spec := services.Spec{
+		ID:         a.allocServiceID(base),
+		Name:       name,
+		URL:        rawURL,
+		InAppHosts: splitCSV(a.panels.addHosts.Peek()),
+	}
+	if names := services.Placeholders(rawURL); len(names) > 0 {
+		opts := make(map[string]string, len(names))
+		for _, n := range names {
+			if v := a.panels.addOptionValue(n); v != "" {
+				opts[n] = v
+			}
+		}
+		if len(opts) > 0 {
+			spec.Options = opts
+		}
 	}
 	entry := a.newEntry(spec)
 	next := append(append([]*serviceEntry(nil), a.panels.svcList.Peek()...), entry)
@@ -393,6 +561,19 @@ func (a *spikeApp) addCustomService(name, rawURL, presetID string) {
 	a.panels.addOpen.Set(false)
 	a.saveAllSpecs("Added " + spec.Name + " (saved to services.json)")
 	go a.loadIcon(entry)
+}
+
+// allocServiceID returns base when unused, otherwise base-2, base-3, ...
+func (a *spikeApp) allocServiceID(base string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	id := base
+	for i := 2; ; i++ {
+		if _, exists := a.byID[id]; !exists {
+			return id
+		}
+		id = fmt.Sprintf("%s-%d", base, i)
+	}
 }
 
 func (a *spikeApp) confirmRemoveService() {
@@ -413,16 +594,9 @@ func (a *spikeApp) confirmRemoveService() {
 	}
 	a.mu.Lock()
 	delete(a.byID, id)
-	var removedPage *mygo.Page
-	if removed != nil && removed.view != nil {
-		removedPage = removed.view.Page()
-	}
 	a.mu.Unlock()
-	if a.bridge != nil {
-		a.bridge.UnregisterToken(id)
-		if removedPage != nil {
-			a.bridge.UnregisterPage(removedPage)
-		}
+	if removed != nil {
+		a.unloadService(removed)
 	}
 	a.panels.svcList.Set(next)
 	a.panels.removeOpen.Set(false)
@@ -437,9 +611,11 @@ func (a *spikeApp) confirmRemoveService() {
 	}
 	if len(next) > 0 {
 		a.panels.loadEntry(next[0])
-		if a.activeID.Peek() == id {
-			a.activeID.Set(next[0].spec.ID)
-		}
+	} else {
+		a.panels.selectedID.Set("")
+	}
+	if a.activeID.Peek() == id {
+		a.activeID.Set(firstEnabledID(next))
 	}
 	msg := "Removed " + id + " from services.json"
 	if delData {
@@ -506,141 +682,143 @@ func (a *spikeApp) servicesPanel() {
 					}).Children(func() { ui.Text("↓") })
 				})
 			})
-			ui.Spacer()
-			ui.Button("+ Add Service").Style(primaryBtnSt, s.Width(s.Fill)).OnClick(func() {
-				a.panels.addPreset.Set("")
-				a.panels.addName.Set("")
-				a.panels.addURL.Set("https://")
-				a.panels.addOpen.Set(true)
-			})
 		})
 
-		// Right service detail pane.
+		// Right service detail pane. The detail is shown inside the row of
+		// the selected service, so it is rebuilt from that row's entry on
+		// every selection change rather than captured once at build time.
 		ui.Column().Style(panelDetailSt).Children(func() {
-			ui.Show(func() bool { return a.panels.selectedID.Get() != "" }, func() {
-				id := a.panels.selectedID.Get()
-				e := a.selectedPanelEntry()
-				if e == nil {
-					return
-				}
-				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
-					ui.Box().Style(miniTileSt, s.Width(40), s.Height(40), s.Radius(10)).Children(func() {
-						ui.Show(func() bool { return e.icon.Get() != nil }, func() {
-							ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(30), s.Height(30))
-						}, func() {
-							ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.For(a.panels.svcList, func(e *serviceEntry) string { return e.spec.ID }, func(e *serviceEntry) {
+				ui.Show(func() bool { return a.panels.selectedID.Get() == e.spec.ID }, func() {
+					ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
+						ui.Box().Style(miniTileSt, s.Width(40), s.Height(40), s.Radius(10)).Children(func() {
+							ui.Show(func() bool { return e.icon.Get() != nil }, func() {
+								ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(30), s.Height(30))
+							}, func() {
+								ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
+							})
+						})
+						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+							ui.Text(e.spec.Name).Style(s.FontSize(18), s.FontWeight(s.Bold))
+							ui.Text("Session: " + e.spec.SessionName()).Style(metaSt)
+						})
+						ui.ButtonBase().Style(dangerBtnSt).OnClick(func() {
+							a.panels.removeTargetID.Set(e.spec.ID)
+							a.panels.removeTargetLabel.Set(e.spec.Name)
+							a.panels.removeDeleteData.Set(false)
+							a.panels.removeOpen.Set(true)
+						}).Children(func() { ui.Text("Remove") })
+					})
+
+					ui.Column().Style(settingsCardSt).Children(func() {
+						ui.Text("Connection").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+						ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
+							ui.Switch(a.panels.editEnabled, "Show on Rail")
+						})
+						ui.Text("Display name").Style(fieldLabelSt)
+						ui.TextInput(a.panels.editName).Style(inputSt)
+						ui.Text("URL (supports {{option}} placeholders)").Style(fieldLabelSt)
+						ui.TextInput(a.panels.editURL).Style(inputSt)
+						ui.Text("User-Agent override (blank uses app default)").Style(fieldLabelSt)
+						ui.TextInput(a.panels.editUA).Placeholder(a.appCfg.EffectiveUserAgent()).Style(inputSt)
+						ui.Text("In-app hosts (comma-separated HTTPS hostnames)").Style(fieldLabelSt)
+						ui.TextInput(a.panels.editHosts).Placeholder("accounts.google.com, workspace.google.com").Style(inputSt)
+						ui.Switch(a.panels.editAdBlock, "Block ads and trackers")
+					})
+
+					ui.Show(func() bool { return len(services.Placeholders(a.panels.editURL.Get())) > 0 }, func() {
+						ui.Column().Style(settingsCardSt).Children(func() {
+							ui.Text("Options").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+							ui.For(func() []string { return services.Placeholders(a.panels.editURL.Get()) }, func(name string) string { return name }, func(name string) {
+								ui.Text(name).Style(fieldLabelSt)
+								ui.TextInput(a.panels.editOptionSignal(name)).Style(inputSt)
+							})
 						})
 					})
-					ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-						ui.Text(e.spec.Name).Style(s.FontSize(18), s.FontWeight(s.Bold))
-						ui.Text("Session: " + e.spec.SessionName()).Style(metaSt)
-					})
-					ui.ButtonBase().Style(dangerBtnSt).OnClick(func() {
-						a.panels.removeTargetID.Set(id)
-						a.panels.removeTargetLabel.Set(e.spec.Name)
-						a.panels.removeDeleteData.Set(false)
-						a.panels.removeOpen.Set(true)
-					}).Children(func() { ui.Text("Remove") })
-				})
 
-				ui.Column().Style(settingsCardSt).Children(func() {
-					ui.Text("Connection").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-					ui.Row().Style(s.Align(s.Center), s.Gap(10)).Children(func() {
-						ui.Switch(a.panels.editEnabled, "Show on Rail")
-					})
-					ui.Text("Display name").Style(fieldLabelSt)
-					ui.TextInput(a.panels.editName).Style(inputSt)
-					ui.Text("URL (supports {{option}} placeholders)").Style(fieldLabelSt)
-					ui.TextInput(a.panels.editURL).Style(inputSt)
-					ui.Text("User-Agent override (blank uses app default)").Style(fieldLabelSt)
-					ui.TextInput(a.panels.editUA).Placeholder(a.appCfg.EffectiveUserAgent()).Style(inputSt)
-					ui.Text("In-app hosts (comma-separated HTTPS hostnames)").Style(fieldLabelSt)
-					ui.TextInput(a.panels.editHosts).Placeholder("accounts.google.com, workspace.google.com").Style(inputSt)
-					ui.Switch(a.panels.editAdBlock, "Block ads and trackers")
-				})
-
-				ui.Column().Style(settingsCardSt).Children(func() {
-					ui.Text("Mod").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-					m, err := mods.LoadForService(id)
-					switch {
-					case err != nil:
-						ui.Text("Mod error: " + err.Error()).Style(mutedSt)
-					case m != nil:
-						label := m.Manifest.Name
-						if m.Manifest.Version != "" {
-							label += " (v" + m.Manifest.Version + ")"
-						}
-						ui.Row().Style(s.Align(s.Center)).Children(func() {
-							ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-							ui.Spacer()
-							ui.Switch(a.panels.editModEnabled, "Enabled")
-						})
-						if len(m.Manifest.Hosts) > 0 {
-							ui.Text("Hosts: " + strings.Join(m.Manifest.Hosts, ", ")).Style(metaSt)
-						}
-						if len(m.Manifest.PopupHosts) > 0 {
-							ui.Text("Popups: " + strings.Join(m.Manifest.PopupHosts, ", ")).Style(metaSt)
-						}
-						if len(m.Manifest.Capabilities) > 0 {
-							ui.Text("Capabilities: " + strings.Join(m.Manifest.Capabilities, ", ")).Style(metaSt)
-						}
-						if len(m.Manifest.Secrets) > 0 && a.bridge != nil {
-							ui.Text("Secrets (stored by Capataz, never exposed to page JS)").Style(fieldLabelSt)
-							for _, name := range m.Manifest.Secrets {
-								sig := a.panels.secretInput(id, name)
-								status := "not set"
-								if has, err := a.bridge.HasSecret(m, name); err == nil && has {
-									status = "set"
-								}
-								ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-										ui.Text(name + " (" + status + ")").Style(metaSt)
-										ui.TextInput(sig).Password(true).Placeholder("New value").Style(inputSt)
+					ui.Column().Style(settingsCardSt).Children(func() {
+						ui.Text("Mod").Style(s.FontSize(14), s.FontWeight(s.Semibold))
+						m, err := mods.LoadForService(e.spec.ID)
+						switch {
+						case err != nil:
+							ui.Text("Mod error: " + err.Error()).Style(mutedSt)
+						case m != nil:
+							label := m.Manifest.Name
+							if m.Manifest.Version != "" {
+								label += " (v" + m.Manifest.Version + ")"
+							}
+							ui.Row().Style(s.Align(s.Center)).Children(func() {
+								ui.Text(label).Style(s.FontSize(13), s.FontWeight(s.Semibold))
+								ui.Spacer()
+								ui.Switch(a.panels.editModEnabled, "Enabled")
+							})
+							if len(m.Manifest.Hosts) > 0 {
+								ui.Text("Hosts: " + strings.Join(m.Manifest.Hosts, ", ")).Style(metaSt)
+							}
+							if len(m.Manifest.PopupHosts) > 0 {
+								ui.Text("Popups: " + strings.Join(m.Manifest.PopupHosts, ", ")).Style(metaSt)
+							}
+							if len(m.Manifest.Capabilities) > 0 {
+								ui.Text("Capabilities: " + strings.Join(m.Manifest.Capabilities, ", ")).Style(metaSt)
+							}
+							if len(m.Manifest.Secrets) > 0 && a.bridge != nil {
+								ui.Text("Secrets (stored by Capataz, never exposed to page JS)").Style(fieldLabelSt)
+								for _, name := range m.Manifest.Secrets {
+									sig := a.panels.secretInput(e.spec.ID, name)
+									status := "not set"
+									if has, err := a.bridge.HasSecret(m, name); err == nil && has {
+										status = "set"
+									}
+									ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+										ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+											ui.Text(name + " (" + status + ")").Style(metaSt)
+											ui.TextInput(sig).Password(true).Placeholder("New value").Style(inputSt)
+										})
+										ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+											val := strings.TrimSpace(sig.Peek())
+											if val == "" {
+												a.status.Set(name + ": enter a value")
+												return
+											}
+											if err := a.bridge.SetSecret(m, name, val); err != nil {
+												a.status.Set(name + ": " + err.Error())
+												return
+											}
+											sig.Set("")
+											a.status.Set(name + " saved")
+										}).Children(func() { ui.Text("Save") })
+										ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+											if err := a.bridge.DeleteSecret(m, name); err != nil {
+												a.status.Set(name + ": " + err.Error())
+												return
+											}
+											a.status.Set(name + " cleared")
+										}).Children(func() { ui.Text("Clear") })
 									})
+								}
+							}
+							ui.Row().Style(s.Gap(8)).Children(func() {
+								ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+									_ = mygo.Shell.OpenPath(m.Dir)
+								}).Children(func() { ui.Text("Open Mod Folder") })
+							})
+						default:
+							ui.Text("No mod installed for " + e.spec.ID + ".").Style(mutedSt)
+							if modsDir, derr := mods.BaseDir(); derr == nil {
+								ui.Row().Style(s.Gap(8)).Children(func() {
 									ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
-										val := strings.TrimSpace(sig.Peek())
-										if val == "" {
-											a.status.Set(name + ": enter a value")
-											return
-										}
-										if err := a.bridge.SetSecret(m, name, val); err != nil {
-											a.status.Set(name + ": " + err.Error())
-											return
-										}
-										sig.Set("")
-										a.status.Set(name + " saved")
-									}).Children(func() { ui.Text("Save") })
-									ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
-										if err := a.bridge.DeleteSecret(m, name); err != nil {
-											a.status.Set(name + ": " + err.Error())
-											return
-										}
-										a.status.Set(name + " cleared")
-									}).Children(func() { ui.Text("Clear") })
+										_ = os.MkdirAll(modsDir, 0o700)
+										_ = mygo.Shell.OpenPath(modsDir)
+									}).Children(func() { ui.Text("Open Mods Folder") })
 								})
 							}
 						}
-						ui.Row().Style(s.Gap(8)).Children(func() {
-							ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
-								_ = mygo.Shell.OpenPath(m.Dir)
-							}).Children(func() { ui.Text("Open Mod Folder") })
-						})
-					default:
-						ui.Text("No mod installed for " + id + ".").Style(mutedSt)
-						if modsDir, derr := mods.BaseDir(); derr == nil {
-							ui.Row().Style(s.Gap(8)).Children(func() {
-								ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
-									_ = os.MkdirAll(modsDir, 0o700)
-									_ = mygo.Shell.OpenPath(modsDir)
-								}).Children(func() { ui.Text("Open Mods Folder") })
-							})
-						}
-					}
-				})
+					})
 
-				ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
-					ui.ButtonBase().Style(primaryBtnSt).OnClick(a.saveSelectedService).Children(func() {
-						ui.Text("Save Changes")
+					ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
+						ui.ButtonBase().Style(primaryBtnSt).OnClick(a.saveSelectedService).Children(func() {
+							ui.Text("Save Changes")
+						})
 					})
 				})
 			})
@@ -648,46 +826,29 @@ func (a *spikeApp) servicesPanel() {
 	})
 
 	// Add-service modal dialog.
-	presets := services.PopularPresets()
-	presetOptions := make([]string, 0, len(presets)+1)
-	presetOptions = append(presetOptions, "")
-	for _, p := range presets {
-		presetOptions = append(presetOptions, p.ID)
-	}
 	ui.Dialog(a.panels.addOpen, func(panel ui.Element) {
 		panel.Style(dialogCardSt).Children(func() {
 			ui.Text("Add Service").Style(s.FontSize(16), s.FontWeight(s.Bold))
-			ui.Text("Popular services").Style(fieldLabelSt)
-			ui.SelectNamed(a.panels.addPreset, presetOptions, func(v string) string {
-				if v == "" {
-					return "Custom or type below"
-				}
-				if p, ok := services.PresetByID(v); ok {
-					return p.Name
-				}
-				return v
-			}).Style(inputSt)
-			ui.Effect(func() {
-				id := a.panels.addPreset.Get()
-				if id == "" {
-					return
-				}
-				if p, ok := services.PresetByID(id); ok {
-					a.panels.addName.Set(p.Name)
-					a.panels.addURL.Set(p.URL)
-				}
+			ui.Text("Preset").Style(fieldLabelSt)
+			ui.SelectNamed(a.panels.addPreset, addPresetOptions(), addPresetName).Label("Preset").Style(inputSt)
+			ui.Watch(a.panels.addPreset.Get, func(id, _ string) {
+				a.panels.applyAddPreset(id)
 			})
 			ui.Text("Display name").Style(fieldLabelSt)
 			ui.TextInput(a.panels.addName).Placeholder("Linear").Style(inputSt)
 			ui.Text("URL").Style(fieldLabelSt)
 			ui.TextInput(a.panels.addURL).Placeholder("https://linear.app/").Style(inputSt)
+			ui.Text("In-app hosts (comma-separated HTTPS hostnames)").Style(fieldLabelSt)
+			ui.TextInput(a.panels.addHosts).Placeholder("accounts.google.com, workspace.google.com").Style(inputSt)
+			ui.For(a.panels.addPlaceholders, func(name string) string { return name }, func(name string) {
+				ui.Text(name).Style(fieldLabelSt)
+				ui.TextInput(a.panels.addOptionSignal(name)).Style(inputSt)
+			})
 			ui.Row().Style(s.Justify(s.End), s.Gap(8)).Children(func() {
 				ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
 					a.panels.addOpen.Set(false)
 				}).Children(func() { ui.Text("Cancel") })
-				ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
-					a.addCustomService(a.panels.addName.Peek(), a.panels.addURL.Peek(), a.panels.addPreset.Peek())
-				}).Children(func() { ui.Text("Add") })
+				ui.ButtonBase().Style(primaryBtnSt).OnClick(a.confirmAddService).Children(func() { ui.Text("Add") })
 			})
 		})
 	})
@@ -739,12 +900,7 @@ func (a *spikeApp) settingsPanel() {
 			ui.Text("Ad Blocking").Style(s.FontSize(14), s.FontWeight(s.Semibold))
 			ui.Switch(a.panels.setAdBlock, "Block ads and trackers")
 			ui.Text("Filter lists (applied on next launch)").Style(fieldLabelSt)
-			statusByID := map[string]adListStatus{}
-			for _, st := range a.adStatus.Get() {
-				statusByID[st.ID] = st
-			}
 			for _, src := range adblock.DefaultSources() {
-				src := src
 				sig := a.panels.adListEnabled[src.ID]
 				if sig == nil {
 					continue
@@ -752,11 +908,14 @@ func (a *spikeApp) settingsPanel() {
 				ui.Row().Style(s.Align(s.Center), s.Gap(12)).Children(func() {
 					ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
 						ui.Text(src.Name).Style(s.FontSize(13), s.FontWeight(s.Medium))
-						detail := "Not loaded yet"
-						if st, ok := statusByID[src.ID]; ok && st.Ready {
-							detail = fmt.Sprintf("%d filters kept, %d dropped", st.Kept, st.Dropped)
-						}
-						ui.Text(detail).Style(metaSt)
+						ui.Text(func() string {
+							for _, st := range a.adStatus.Get() {
+								if st.ID == src.ID && st.Ready {
+									return fmt.Sprintf("%d filters kept, %d dropped", st.Kept, st.Dropped)
+								}
+							}
+							return "Not loaded yet"
+						}).Style(metaSt)
 					})
 					ui.Switch(sig, "")
 				})

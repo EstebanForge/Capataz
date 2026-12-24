@@ -89,41 +89,11 @@ func (s Spec) EffectiveUserAgent(appDefault string) string {
 // SafariMacUserAgent is the Safari 27.3 user agent reported on macOS.
 const SafariMacUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
 
-// Default returns the built-in service templates.
+// Default returns the starter Service pair used when services.json is absent.
 func Default() []Spec {
 	return []Spec{
-		{
-			ID:         "gmail",
-			Name:       "Gmail",
-			URL:        "https://mail.google.com/",
-			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
-		},
-		{
-			ID:   "whatsapp",
-			Name: "WhatsApp",
-			URL:  "https://web.whatsapp.com/",
-		},
-		{
-			ID:         "gmail-2",
-			Name:       "Gmail 2",
-			URL:        "https://mail.google.com/",
-			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
-		},
-		{
-			ID:   "slack",
-			Name: "Slack",
-			URL:  "https://app.slack.com/client",
-		},
-		{
-			ID:   "asana-harvest",
-			Name: "Asana",
-			URL:  "https://app.asana.com/",
-		},
-		{
-			ID:   "harvest",
-			Name: "Harvest",
-			URL:  "https://{{workspace}}.harvestapp.com/",
-		},
+		catalogSpec("gmail"),
+		catalogSpec("whatsapp"),
 	}
 }
 

@@ -1,16 +1,12 @@
 package services
 
-// Preset is a common service offered in the Add Service modal.
-type Preset struct {
-	ID         string
-	Name       string
-	URL        string
-	InAppHosts []string
-}
+import "regexp"
 
-// PopularPresets returns the common services offered in the Add Service modal.
-func PopularPresets() []Preset {
-	return []Preset{
+var placeholderRe = regexp.MustCompile(`\{\{([^{}]+)\}\}`)
+
+// Catalog returns the built-in service presets.
+func Catalog() []Spec {
+	return []Spec{
 		{
 			ID:   "whatsapp",
 			Name: "WhatsApp",
@@ -19,7 +15,7 @@ func PopularPresets() []Preset {
 		{
 			ID:         "telegram",
 			Name:       "Telegram",
-			URL:        "https://web.telegram.org/",
+			URL:        "https://web.telegram.org/a/",
 			InAppHosts: []string{"telegram.org"},
 		},
 		{
@@ -65,19 +61,19 @@ func PopularPresets() []Preset {
 			InAppHosts: []string{"todoist.com", "app.todoist.com"},
 		},
 		{
-			ID:         "harvest",
-			Name:       "Harvest",
-			URL:        "https://{{workspace}}.harvestapp.com/",
-			InAppHosts: []string{"*.harvestapp.com", "id.getharvest.com"},
-		},
-		{
 			ID:         "trello",
 			Name:       "Trello",
 			URL:        "https://trello.com/",
 			InAppHosts: []string{"id.atlassian.com", "www.atlassian.com"},
 		},
 		{
-			ID:         "asana",
+			ID:         "harvest",
+			Name:       "Harvest",
+			URL:        "https://{{workspace}}.harvestapp.com/",
+			InAppHosts: []string{"id.getharvest.com"},
+		},
+		{
+			ID:         "asana-harvest",
 			Name:       "Asana",
 			URL:        "https://app.asana.com/",
 			InAppHosts: []string{"accounts.google.com"},
@@ -85,8 +81,8 @@ func PopularPresets() []Preset {
 		{
 			ID:         "jira",
 			Name:       "Jira",
-			URL:        "https://id.atlassian.com/login",
-			InAppHosts: []string{"id.atlassian.com", "start.atlassian.com", "*.atlassian.net"},
+			URL:        "https://{{site}}.atlassian.net/",
+			InAppHosts: []string{"id.atlassian.com", "auth.atlassian.com", "*.atlassian.net"},
 		},
 		{
 			ID:         "github",
@@ -106,15 +102,55 @@ func PopularPresets() []Preset {
 			URL:        "https://drive.google.com/",
 			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
 		},
+		{
+			ID:         "google-chat",
+			Name:       "Google Chat",
+			URL:        "https://chat.google.com/",
+			InAppHosts: []string{"accounts.google.com", "mail.google.com", "workspace.google.com"},
+		},
+		{
+			ID:         "gemini",
+			Name:       "Gemini",
+			URL:        "https://gemini.google.com/",
+			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
+		},
+		{
+			ID:         "bitbucket",
+			Name:       "Bitbucket",
+			URL:        "https://bitbucket.org/",
+			InAppHosts: []string{"id.atlassian.com", "auth.atlassian.com"},
+		},
 	}
 }
 
-// PresetByID returns the preset with id, if any.
-func PresetByID(id string) (Preset, bool) {
-	for _, p := range PopularPresets() {
-		if p.ID == id {
-			return p, true
+func catalogSpec(id string) Spec {
+	for _, spec := range Catalog() {
+		if spec.ID == id {
+			return spec
 		}
 	}
-	return Preset{}, false
+	return Spec{}
+}
+
+// Placeholders returns the unique placeholder names in the URL template, in
+// order of first appearance. The result is empty and non-nil when the URL has
+// no placeholder.
+func (s Spec) Placeholders() []string {
+	return Placeholders(s.URL)
+}
+
+// Placeholders returns the unique placeholder names in rawURL, in order of
+// first appearance.
+func Placeholders(rawURL string) []string {
+	matches := placeholderRe.FindAllStringSubmatch(rawURL, -1)
+	seen := make(map[string]struct{}, len(matches))
+	names := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if _, dup := seen[m[1]]; dup {
+			continue
+		}
+		seen[m[1]] = struct{}{}
+		names = append(names, m[1])
+	}
+	return names
 }

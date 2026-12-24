@@ -88,6 +88,10 @@ Each userscript executes inside `(function(capataz) { ... })(capataz);`. The `ca
 - A compromised service page can still drive every capability the mod declared (HTTP calls within its allowlist, storage reads and writes, badge and notifications). Keep mod capabilities minimal and do not install mods on pages you do not trust.
 - Mod code is trusted local code. Secrets are stored as plaintext JSON at mode `0600`.
 
+## Global mods
+
+You can list mod IDs in `config.json` under `global_mods` (or in **Settings -> Global mods**) to inject shared CSS and userscripts into every **Service** from `<config>/Capataz/mods/<id>/`. Global mods execute in isolated closures receiving only `capataz.id` and `capataz.injectCSS(css)`; they never get a mod token or bridge capabilities.
+
 ## Reference port
 
 A complete port of `ferdium-asana-harvest` lives in [mods/asana-harvest/](../mods/asana-harvest/). Set its secrets in Capataz > Services & Mods > Mod. Copy it into your config directory to enable it on the Asana tab:

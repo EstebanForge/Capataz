@@ -2,14 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/EstebanForge/Capataz/blob/main/docs/schemas/services.schema.json",
   "title": "Capataz Services Configuration",
-  "description": "Ordered list of service definitions and overrides stored in <UserConfigDir>/Capataz/services.json. Built-in IDs inherit defaults for omitted fields; unknown IDs define custom services.",
+  "description": "Ordered list of service definitions stored in <UserConfigDir>/Capataz/services.json. The listed entries are the configured services; a missing file yields the starter pair (gmail, whatsapp). Listed ids that match a built-in Catalog preset inherit that preset's name, url, in_app_hosts, and user_agent for omitted fields; unknown ids define custom services when url is set.",
   "type": "object",
   "additionalProperties": false,
   "required": ["services"],
   "properties": {
     "services": {
       "type": "array",
-      "description": "Services displayed on the Rail in order. Built-in services not listed are still available with their defaults unless disabled or removed.",
+      "description": "The configured services in Rail order. Services not listed are not configured; removing an entry removes the service. A missing services.json yields the starter pair (gmail, whatsapp).",
       "items": {
         "$ref": "#/$defs/service"
       }
@@ -63,6 +63,10 @@
           "type": "boolean",
           "description": "Whether the per-service mod in mods/<id>/ is loaded for this service. Defaults to true when omitted.",
           "default": true
+        },
+        "adblock": {
+          "type": "boolean",
+          "description": "Per-service override of the app adblock setting in config.json. Omitted uses the app value."
         }
       }
     }

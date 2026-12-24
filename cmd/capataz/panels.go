@@ -395,11 +395,15 @@ func (a *spikeApp) confirmRemoveService() {
 	}
 	a.mu.Lock()
 	delete(a.byID, id)
+	var removedPage *mygo.Page
+	if removed != nil && removed.view != nil {
+		removedPage = removed.view.Page()
+	}
 	a.mu.Unlock()
 	if a.bridge != nil {
 		a.bridge.UnregisterToken(id)
-		if removed != nil && removed.view != nil {
-			a.bridge.UnregisterPage(removed.view.Page())
+		if removedPage != nil {
+			a.bridge.UnregisterPage(removedPage)
 		}
 	}
 	a.panels.svcList.Set(next)

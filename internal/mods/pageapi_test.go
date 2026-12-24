@@ -103,9 +103,11 @@ func TestPreloadScriptKeepsTokenInClosure(t *testing.T) {
 	for _, want := range []string{
 		`__lock(window, 'JSON', __json);`,
 		`__lock(__json, 'stringify', __stringify);`,
-		`__lock(Object.prototype, 'toJSON', undefined);`,
-		`__lock(Array.prototype, 'toJSON', undefined);`,
+		`__lockToJSON(Object.prototype);`,
+		`__lockToJSON(Array.prototype);`,
 		`__lock(Array.prototype, Symbol.iterator, __iter);`,
+		`__lock(__iterProto, 'next', __iterNext);`,
+		`const __String = String, __Number = Number;`,
 	} {
 		if !strings.Contains(preload, want) {
 			t.Fatalf("preload does not lock the bridge call path (%s):\n%s", want, preload)

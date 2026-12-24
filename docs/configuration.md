@@ -30,7 +30,7 @@ Missing files and missing fields use defaults.
 
 ## Per-service config
 
-`services.json` is the sole source of truth for which services are configured: every listed entry becomes a service on the Rail, and removing an entry removes that service. When the file is missing, Capataz starts with the starter pair `gmail` and `whatsapp`.
+`services.json` is the sole source of truth for which services are configured: every listed entry becomes a service on the Rail, and removing an entry removes that service. When the file is missing, Capataz starts with the built-in defaults: `gmail`, `whatsapp`, `gmail-2`, `slack`, `asana-harvest`, and `harvest`.
 
 Each listed `id` that matches a built-in Catalog preset inherits that preset's omitted fields (`name`, `url`, `in_app_hosts`, `user_agent`). An `id` that matches no preset loads as a custom service when `url` is set; a preset id without `url` cannot occur, and an unknown id without `url` is an error.
 

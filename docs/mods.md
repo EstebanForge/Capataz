@@ -90,7 +90,7 @@ Each userscript executes inside `(function(capataz) { ... })(capataz);`. The `ca
 
 ## Global mods
 
-You can list mod IDs in `config.json` under `global_mods` (or in **Settings -> Global mods**) to inject shared CSS and userscripts into every **Service** from `<config>/Capataz/mods/<id>/`. Global mods execute in isolated closures receiving only `capataz.id` and `capataz.injectCSS(css)`; they never get a mod token or bridge capabilities.
+You can list mod IDs in `config.json` under `global_mods` (or in **Settings -> Global mods**) to inject shared CSS and userscripts into every **Service** from `<config>/Capataz/mods/<id>/`. Global mods execute in isolated closures receiving only `capataz.id` and `capataz.injectCSS(css)`; they never get a mod token or bridge capabilities. A global mod with manifest `hosts` is injected only into services whose host matches; a global mod that declares capabilities, secrets or `inject_secrets` is skipped with a log line. Saving Settings reloads loaded services when `global_mods` or the default user agent changes.
 
 ## Reference port
 

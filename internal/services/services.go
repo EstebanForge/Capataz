@@ -74,6 +74,28 @@ func (s Spec) ResolvedURL() string {
 	return u
 }
 
+// ValidateOptions checks that option values used in the URL host template are
+// valid hostname labels, so an option cannot move the resolved origin.
+func (s Spec) ValidateOptions() error {
+	hostPart := s.URL
+	if i := strings.Index(hostPart, "://"); i >= 0 {
+		hostPart = hostPart[i+3:]
+	}
+	if i := strings.IndexAny(hostPart, "/?#"); i >= 0 {
+		hostPart = hostPart[:i]
+	}
+	for _, name := range Placeholders(hostPart) {
+		v := strings.TrimSpace(s.Options[name])
+		if v == "" {
+			continue
+		}
+		if !hostnameLabelRe.MatchString(v) {
+			return fmt.Errorf("option %q value %q is not a valid hostname label", name, v)
+		}
+	}
+	return nil
+}
+
 // EffectiveUserAgent returns the spec's user agent, then the app default,
 // then the Safari default.
 func (s Spec) EffectiveUserAgent(appDefault string) string {
@@ -89,17 +111,23 @@ func (s Spec) EffectiveUserAgent(appDefault string) string {
 // SafariMacUserAgent is the Safari 27.3 user agent reported on macOS.
 const SafariMacUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
 
-// Default returns the starter Service pair used when services.json is absent.
+// Default returns the starter Services used when services.json is absent.
+// It keeps the original built-ins so upgrades do not lose rail entries.
 func Default() []Spec {
 	return []Spec{
 		catalogSpec("gmail"),
 		catalogSpec("whatsapp"),
+		legacySpec("gmail-2"),
+		catalogSpec("slack"),
+		catalogSpec("asana-harvest"),
+		catalogSpec("harvest"),
 	}
 }
 
 var (
-	prefixBadgeRe = regexp.MustCompile(`^[\s•●·*!-]*[\(\[](\d{1,3})\+?[\)\]]`)
-	inboxBadgeRe  = regexp.MustCompile(`(?i)\b(?:inbox|my tasks)\s*\((\d{1,3})\+?\)`)
+	hostnameLabelRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	prefixBadgeRe   = regexp.MustCompile(`^[\s•●·*!-]*[\(\[](\d{1,3})\+?[\)\]]`)
+	inboxBadgeRe    = regexp.MustCompile(`(?i)\b(?:inbox|my tasks)\s*\((\d{1,3})\+?\)`)
 )
 
 // ParseUnreadCount extracts an unread badge count from common web service titles.

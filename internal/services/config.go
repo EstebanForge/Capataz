@@ -97,9 +97,9 @@ type serviceOverride struct {
 	ID         string            `json:"id"`
 	Name       string            `json:"name,omitempty"`
 	URL        string            `json:"url,omitempty"`
-	UserAgent  string            `json:"user_agent,omitempty"`
+	UserAgent  *string           `json:"user_agent,omitempty"`
 	Options    map[string]string `json:"options,omitempty"`
-	InAppHosts []string          `json:"in_app_hosts,omitempty"`
+	InAppHosts *[]string         `json:"in_app_hosts,omitempty"`
 	Enabled    *bool             `json:"enabled,omitempty"`
 	ModEnabled *bool             `json:"mod_enabled,omitempty"`
 	AdBlock    *bool             `json:"adblock,omitempty"`
@@ -157,6 +157,11 @@ func LoadFrom(path string) ([]Spec, error) {
 		}
 		base, known := byID[id]
 		if !known {
+			if legacy := legacySpec(id); legacy.ID != "" {
+				base, known = legacy, true
+			}
+		}
+		if !known {
 			if strings.TrimSpace(o.URL) == "" {
 				return Default(), fmt.Errorf("%s: unknown service %q", path, id)
 			}
@@ -168,8 +173,8 @@ func LoadFrom(path string) ([]Spec, error) {
 		if o.URL != "" {
 			base.URL = o.URL
 		}
-		if o.UserAgent != "" {
-			base.UserAgent = o.UserAgent
+		if o.UserAgent != nil {
+			base.UserAgent = strings.TrimSpace(*o.UserAgent)
 		}
 		if len(o.Options) > 0 {
 			opts := make(map[string]string, len(base.Options)+len(o.Options))
@@ -182,8 +187,8 @@ func LoadFrom(path string) ([]Spec, error) {
 			base.Options = opts
 		}
 		if o.InAppHosts != nil {
-			hosts := make([]string, len(o.InAppHosts))
-			copy(hosts, o.InAppHosts)
+			hosts := make([]string, len(*o.InAppHosts))
+			copy(hosts, *o.InAppHosts)
 			base.InAppHosts = hosts
 		}
 		if o.Enabled != nil {
@@ -195,6 +200,9 @@ func LoadFrom(path string) ([]Spec, error) {
 		if o.AdBlock != nil {
 			v := *o.AdBlock
 			base.AdBlock = &v
+		}
+		if err := base.ValidateOptions(); err != nil {
+			return Default(), fmt.Errorf("%s: %s: %w", path, id, err)
 		}
 		if _, dup := seen[id]; dup {
 			continue
@@ -225,11 +233,15 @@ func SaveTo(path string, specs []Spec) error {
 		}
 		enabled := !spec.Disabled
 		modEnabled := !spec.ModDisabled
+		ua := strings.TrimSpace(spec.UserAgent)
+		hosts := make([]string, len(spec.InAppHosts))
+		copy(hosts, spec.InAppHosts)
 		o := serviceOverride{
 			ID:         id,
 			Name:       strings.TrimSpace(spec.Name),
 			URL:        strings.TrimSpace(spec.URL),
-			UserAgent:  strings.TrimSpace(spec.UserAgent),
+			UserAgent:  &ua,
+			InAppHosts: &hosts,
 			Enabled:    &enabled,
 			ModEnabled: &modEnabled,
 		}
@@ -238,10 +250,6 @@ func SaveTo(path string, specs []Spec) error {
 			for k, v := range spec.Options {
 				o.Options[k] = v
 			}
-		}
-		if len(spec.InAppHosts) > 0 {
-			o.InAppHosts = make([]string, len(spec.InAppHosts))
-			copy(o.InAppHosts, spec.InAppHosts)
 		}
 		if spec.AdBlock != nil {
 			v := *spec.AdBlock

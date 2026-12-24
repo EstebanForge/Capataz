@@ -283,12 +283,17 @@ func (ps *panelState) editedOptions(rawURL string, prev map[string]string) map[s
 	opts := make(map[string]string, len(names))
 	for _, name := range names {
 		if sig, ok := ps.editOpts[name]; ok {
-			opts[name] = strings.TrimSpace(sig.Peek())
+			if v := strings.TrimSpace(sig.Peek()); v != "" {
+				opts[name] = v
+			}
 			continue
 		}
-		if v, ok := prev[name]; ok {
+		if v, ok := prev[name]; ok && strings.TrimSpace(v) != "" {
 			opts[name] = v
 		}
+	}
+	if len(opts) == 0 {
+		return nil
 	}
 	return opts
 }
@@ -462,23 +467,29 @@ func (a *spikeApp) saveSelectedService() {
 		return
 	}
 	oldSpec := e.spec
-	e.spec.Name = strings.TrimSpace(a.panels.editName.Peek())
-	if e.spec.Name == "" {
-		e.spec.Name = e.spec.ID
+	nextSpec := e.spec
+	nextSpec.Name = strings.TrimSpace(a.panels.editName.Peek())
+	if nextSpec.Name == "" {
+		nextSpec.Name = nextSpec.ID
 	}
-	e.spec.URL = strings.TrimSpace(a.panels.editURL.Peek())
-	e.spec.UserAgent = strings.TrimSpace(a.panels.editUA.Peek())
-	e.spec.InAppHosts = splitCSV(a.panels.editHosts.Peek())
-	e.spec.Options = a.panels.editedOptions(e.spec.URL, e.spec.Options)
-	e.spec.Disabled = !a.panels.editEnabled.Peek()
-	e.spec.ModDisabled = !a.panels.editModEnabled.Peek()
+	nextSpec.URL = strings.TrimSpace(a.panels.editURL.Peek())
+	nextSpec.UserAgent = strings.TrimSpace(a.panels.editUA.Peek())
+	nextSpec.InAppHosts = splitCSV(a.panels.editHosts.Peek())
+	nextSpec.Options = a.panels.editedOptions(nextSpec.URL, oldSpec.Options)
+	nextSpec.Disabled = !a.panels.editEnabled.Peek()
+	nextSpec.ModDisabled = !a.panels.editModEnabled.Peek()
 	adBlock := a.panels.editAdBlock.Peek()
 	if adBlock == a.appCfg.AdBlockEnabled() {
-		e.spec.AdBlock = nil
+		nextSpec.AdBlock = nil
 	} else {
 		v := adBlock
-		e.spec.AdBlock = &v
+		nextSpec.AdBlock = &v
 	}
+	if err := nextSpec.ValidateOptions(); err != nil {
+		a.status.Set("Save failed: " + err.Error())
+		return
+	}
+	e.spec = nextSpec
 	a.panels.svcList.Set(append([]*serviceEntry(nil), a.panels.svcList.Peek()...))
 	a.saveAllSpecs("Saved " + e.spec.Name + " to services.json")
 	if a.bridge != nil && revokeTokenOnSave(oldSpec, e.spec) {
@@ -534,7 +545,8 @@ func (a *spikeApp) confirmAddService() {
 	base := slugify(name)
 	if _, ok := catalogPreset(presetID); ok {
 		// The canonical preset ID keeps the mods/<id>/ directory attached
-		// and yields svc-<id> sessions for every instance of the Service.
+		// for the first instance; later instances get a -N suffix and their
+		// own svc-<id> session.
 		base = presetID
 	}
 	spec := services.Spec{
@@ -553,6 +565,10 @@ func (a *spikeApp) confirmAddService() {
 		if len(opts) > 0 {
 			spec.Options = opts
 		}
+	}
+	if err := spec.ValidateOptions(); err != nil {
+		a.status.Set("Add failed: " + err.Error())
+		return
 	}
 	entry := a.newEntry(spec)
 	next := append(append([]*serviceEntry(nil), a.panels.svcList.Peek()...), entry)
@@ -981,12 +997,21 @@ func (a *spikeApp) settingsPanel() {
 				}
 				prevAdBlock := a.appCfg.AdBlockEnabled()
 				prevDisabled := strings.Join(a.appCfg.AdBlockDisabledLists, ",")
+				prevGlobal := strings.Join(a.appCfg.GlobalMods, ",")
+				prevUA := a.appCfg.EffectiveUserAgent()
 				a.appCfg = cfg
 				a.panels.adBlockGlobal = cfg.AdBlockEnabled()
 				a.userAgent = cfg.EffectiveUserAgent()
+				reloaded := false
+				if prevGlobal != strings.Join(cfg.GlobalMods, ",") || prevUA != cfg.EffectiveUserAgent() {
+					a.reloadLoadedServices()
+					reloaded = true
+				}
 				if prevAdBlock != cfg.AdBlockEnabled() || prevDisabled != strings.Join(cfg.AdBlockDisabledLists, ",") {
 					a.applyAdBlockToPages(false)
 					a.status.Set("Saved config.json (restart Capataz to apply ad blocking change)")
+				} else if reloaded {
+					a.status.Set("Saved config.json and reloaded services")
 				} else {
 					a.status.Set("Saved config.json")
 				}

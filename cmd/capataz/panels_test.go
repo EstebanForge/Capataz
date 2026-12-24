@@ -226,6 +226,10 @@ func TestEditedOptions(t *testing.T) {
 	if got := opts["keep"]; got != "me" {
 		t.Errorf("keep = %q, want me (previous value kept without a signal)", got)
 	}
+	ps.editOptionSignal("workspace").Set("   ")
+	if opts := ps.editedOptions("https://{{workspace}}.harvestapp.com/", nil); opts != nil {
+		t.Errorf("empty option = %v, want nil", opts)
+	}
 }
 
 func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {

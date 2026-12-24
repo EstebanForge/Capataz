@@ -91,8 +91,8 @@ func TestShortcutsSwitchAndEscape(t *testing.T) {
 
 	tt.Key(0, ui.KeyEscape)
 	tt.Advance(50 * time.Millisecond)
-	if got := app.panelMode.Peek(); got != panelService {
-		t.Fatalf("Escape panelMode = %q, want service", got)
+	if got := app.panelMode.Peek(); got != panelSettings {
+		t.Fatalf("Escape panelMode = %q, want settings preserved", got)
 	}
 }
 
@@ -124,5 +124,18 @@ func TestQuickSwitcherOpenFilterAndSelect(t *testing.T) {
 	}
 	if got := app.activeID.Peek(); got != "jira" {
 		t.Fatalf("activeID = %q, want jira", got)
+	}
+}
+
+func TestFilterSwitcherItemsTenthSlot(t *testing.T) {
+	specs := make([]services.Spec, 0, 10)
+	for i := 0; i < 10; i++ {
+		id := "svc" + string(rune('a'+i))
+		specs = append(specs, services.Spec{ID: id, Name: id, URL: "https://" + id + ".example.com/"})
+	}
+	app := newTestApp(t, specs...)
+	items := filterSwitcherItems(app.railEntries.Peek(), "")
+	if len(items) != 10 || items[9].Slot != 10 {
+		t.Fatalf("tenth item = %+v, want slot 10", items[9])
 	}
 }

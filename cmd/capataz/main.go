@@ -196,7 +196,7 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 			}
 		}
 	}
-	if globalPreload := a.buildGlobalModsPreload(); globalPreload != "" {
+	if globalPreload := a.buildGlobalModsPreload(url); globalPreload != "" {
 		preload += "\n" + globalPreload
 	}
 	pageOpts.PreloadScript = preload
@@ -503,10 +503,14 @@ func (a *spikeApp) aboutDialog() {
 	})
 }
 
-func (a *spikeApp) buildGlobalModsPreload() string {
+func (a *spikeApp) buildGlobalModsPreload(serviceURL string) string {
 	ids := a.appCfg.GlobalMods
 	if len(ids) == 0 {
 		return ""
+	}
+	host := ""
+	if u, err := neturl.Parse(serviceURL); err == nil {
+		host = strings.ToLower(u.Hostname())
 	}
 	loaded := make([]*mods.Mod, 0, len(ids))
 	for _, rawID := range ids {
@@ -523,9 +527,32 @@ func (a *spikeApp) buildGlobalModsPreload() string {
 			log.Printf("global_mod=%s event=mod_missing", id)
 			continue
 		}
+		if len(m.Manifest.Hosts) > 0 && !m.HostAllowed(host) {
+			continue
+		}
+		if len(m.Manifest.Capabilities) > 0 || len(m.Manifest.Secrets) > 0 || len(m.Manifest.InjectSecrets) > 0 {
+			log.Printf("global_mod=%s event=mod_skipped reason=requires_bridge", id)
+			continue
+		}
 		loaded = append(loaded, m)
 	}
 	return mods.BuildGlobalPreloadScript(loaded)
+}
+
+func (a *spikeApp) reloadLoadedServices() {
+	loaded := append([]*serviceEntry(nil), a.loaded.Peek()...)
+	for _, e := range loaded {
+		a.unloadService(e)
+	}
+	for _, e := range loaded {
+		if e.spec.Disabled {
+			continue
+		}
+		a.ensureLoaded(e)
+		if a.activeID.Peek() == e.spec.ID && e.view != nil {
+			e.view.Focus()
+		}
+	}
 }
 
 func (a *spikeApp) unloadService(e *serviceEntry) {
@@ -713,7 +740,7 @@ func (a *spikeApp) view() {
 				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, a.servicesPanel)
 				ui.Show(func() bool { return a.panelMode.Get() == panelSettings }, a.settingsPanel)
 				ui.Column().Hidden(func() bool { return a.panelMode.Get() != panelService }).Style(webviewWrapSt).Children(func() {
-					ui.For(a.loaded, func(e *serviceEntry) string { return e.spec.ID }, func(e *serviceEntry) {
+					ui.For(a.loaded, loadedRowKey, func(e *serviceEntry) {
 						ui.WebView(e.view).Style(webviewSt).Hidden(func() bool {
 							return a.activeID.Get() != e.spec.ID
 						})
@@ -802,6 +829,13 @@ func (a *spikeApp) setupTray() {
 		a.win.Focus()
 	})
 	a.tray = tray
+}
+
+func loadedRowKey(e *serviceEntry) string {
+	if e == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s#%p", e.spec.ID, e.view)
 }
 
 func serviceOrigin(rawURL string) string {

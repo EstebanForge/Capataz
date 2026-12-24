@@ -18,7 +18,8 @@ const quickSwitchPreload = `(function() {
   if (mac) return;
   var send = function(e) {
     try {
-      window.mygo.call('capatazui.SetModifierHeld', mac ? !!e.metaKey : !!e.ctrlKey);
+      var p = window.mygo.call('capatazui.SetModifierHeld', !!e.ctrlKey);
+      if (p && typeof p.catch === 'function') p.catch(function() {});
     } catch (err) {}
   };
   window.addEventListener('keydown', function(e) {
@@ -27,7 +28,10 @@ const quickSwitchPreload = `(function() {
   window.addEventListener('keyup', send, true);
   window.addEventListener('mousedown', send, true);
   window.addEventListener('blur', function() {
-    try { window.mygo.call('capatazui.SetModifierHeld', false); } catch (err) {}
+    try {
+      var p = window.mygo.call('capatazui.SetModifierHeld', false);
+      if (p && typeof p.catch === 'function') p.catch(function() {});
+    } catch (err) {}
   });
 })();
 `
@@ -156,10 +160,6 @@ func (a *spikeApp) setupMenu() {
 }
 
 func (a *spikeApp) registerShortcuts() {
-	digitKeys := []ui.Key{
-		ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5,
-		ui.Key6, ui.Key7, ui.Key8, ui.Key9, ui.Key0,
-	}
 	for i, key := range digitKeys {
 		slot := i + 1
 		ui.Shortcut(ui.Cmd, key, func() {
@@ -218,10 +218,9 @@ var (
 		s.Background(s.Palette.Danger),
 	)
 
-	digitKeys = [9]ui.Key{
-		ui.Key1, ui.Key2, ui.Key3,
-		ui.Key4, ui.Key5, ui.Key6,
-		ui.Key7, ui.Key8, ui.Key9,
+	digitKeys = [10]ui.Key{
+		ui.Key1, ui.Key2, ui.Key3, ui.Key4, ui.Key5,
+		ui.Key6, ui.Key7, ui.Key8, ui.Key9, ui.Key0,
 	}
 )
 
@@ -277,7 +276,7 @@ func filterSwitcherItems(entries []*serviceEntry, rawQuery string) []switcherIte
 	matches := make([]scored, 0, len(vis))
 	for i, e := range vis {
 		slot := 0
-		if i < 9 {
+		if i < 10 {
 			slot = i + 1
 		}
 		if query == "" {
@@ -373,10 +372,6 @@ func (a *spikeApp) handleEscape() {
 	}
 	if a.switcher.open.Peek() {
 		a.switcher.open.Set(false)
-		return
-	}
-	if a.panelMode.Peek() != panelService {
-		a.panelMode.Set(panelService)
 	}
 }
 
@@ -472,7 +467,7 @@ func (a *spikeApp) quickSwitcherDialog() {
 									ui.Textf("%d", e.unread).Style(smallBadgeTextSt)
 								})
 							})
-							if item.Slot >= 1 && item.Slot <= 9 {
+							if item.Slot >= 1 && item.Slot <= 10 {
 								ui.Text(ui.ShortcutText(ui.Cmd, digitKeys[item.Slot-1])).Style(switcherHintSt)
 							}
 						})

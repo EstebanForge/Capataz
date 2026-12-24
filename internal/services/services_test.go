@@ -9,12 +9,16 @@ import (
 
 func TestDefaultServices(t *testing.T) {
 	list := Default()
-	if len(list) != 2 {
-		t.Fatalf("got %d services, want the starter pair of 2", len(list))
+	if len(list) != 6 {
+		t.Fatalf("got %d services, want the 6 built-in defaults", len(list))
 	}
 	want := []struct{ id, name, url string }{
 		{"gmail", "Gmail", "https://mail.google.com/"},
 		{"whatsapp", "WhatsApp", "https://web.whatsapp.com/"},
+		{"gmail-2", "Gmail 2", "https://mail.google.com/"},
+		{"slack", "Slack", "https://app.slack.com/client"},
+		{"asana-harvest", "Asana", "https://app.asana.com/"},
+		{"harvest", "Harvest", "https://{{workspace}}.harvestapp.com/"},
 	}
 	seenID := make(map[string]bool, len(list))
 	for i, svc := range list {
@@ -128,8 +132,8 @@ func TestLoadFromMissingFile(t *testing.T) {
 	if len(specs) != len(Default()) {
 		t.Fatalf("got %d services, want %d", len(specs), len(Default()))
 	}
-	if len(specs) != 2 || specs[0].ID != "gmail" || specs[1].ID != "whatsapp" {
-		t.Fatalf("got %+v, want the starter pair", specs)
+	if len(specs) != 6 || specs[0].ID != "gmail" || specs[1].ID != "whatsapp" {
+		t.Fatalf("got %+v, want the 6 built-in defaults", specs)
 	}
 }
 
@@ -411,5 +415,52 @@ func TestSpecInAppAllowedWildcard(t *testing.T) {
 	}
 	if spec.InAppAllowed("https://atlassian.net.evil.example/") {
 		t.Fatalf("expected suffix trick host to be denied")
+	}
+}
+
+func TestLoadFromLegacyGmail2(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	if err := os.WriteFile(path, []byte(`{"services":[{"id":"gmail-2","name":"Work Gmail","user_agent":"UA/1"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != 1 || specs[0].ID != "gmail-2" || specs[0].Name != "Work Gmail" {
+		t.Fatalf("got %+v, want legacy gmail-2", specs)
+	}
+	if specs[0].URL != "https://mail.google.com/" || specs[0].UserAgent != "UA/1" {
+		t.Fatalf("gmail-2 = %+v, want inherited url and custom UA", specs[0])
+	}
+}
+
+func TestLoadFromClearedFieldsStayCleared(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	if err := SaveTo(path, []Spec{{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"}}); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != 1 {
+		t.Fatalf("got %d specs, want 1", len(specs))
+	}
+	if len(specs[0].InAppHosts) != 0 {
+		t.Fatalf("in_app_hosts = %v, want cleared", specs[0].InAppHosts)
+	}
+}
+
+func TestValidateOptions(t *testing.T) {
+	good := Spec{URL: "https://{{workspace}}.harvestapp.com/", Options: map[string]string{"workspace": "acme-1"}}
+	if err := good.ValidateOptions(); err != nil {
+		t.Fatalf("valid option rejected: %v", err)
+	}
+	bad := Spec{URL: "https://{{workspace}}.harvestapp.com/", Options: map[string]string{"workspace": "evil.example/#"}}
+	if err := bad.ValidateOptions(); err == nil {
+		t.Fatal("expected invalid hostname label option to be rejected")
 	}
 }

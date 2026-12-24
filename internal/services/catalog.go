@@ -132,6 +132,16 @@ func catalogSpec(id string) Spec {
 	return Spec{}
 }
 
+func legacySpec(id string) Spec {
+	if id == "gmail-2" {
+		spec := catalogSpec("gmail")
+		spec.ID = "gmail-2"
+		spec.Name = "Gmail 2"
+		return spec
+	}
+	return Spec{}
+}
+
 // Placeholders returns the unique placeholder names in the URL template, in
 // order of first appearance. The result is empty and non-nil when the URL has
 // no placeholder.

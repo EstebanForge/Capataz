@@ -94,6 +94,7 @@ func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
 		panelMode: ui.NewSignal(panelService),
 		userAgent: cfg.EffectiveUserAgent(),
 		navigated: ui.NewSignal(0),
+		cmdHeld:   ui.NewSignal(false),
 		status:    ui.NewSignal("Ready"),
 	}
 	entries := make([]*serviceEntry, 0, len(specs))

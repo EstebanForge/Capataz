@@ -164,9 +164,10 @@ type panelState struct {
 	editAdBlock    *ui.Signal[bool]
 
 	// Add-service dialog fields.
-	addOpen *ui.Signal[bool]
-	addName *ui.Signal[string]
-	addURL  *ui.Signal[string]
+	addOpen   *ui.Signal[bool]
+	addPreset *ui.Signal[string]
+	addName   *ui.Signal[string]
+	addURL    *ui.Signal[string]
 
 	// Remove-service confirmation dialog fields.
 	removeOpen        *ui.Signal[bool]
@@ -203,6 +204,7 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState 
 		editModEnabled:    ui.NewSignal(true),
 		editAdBlock:       ui.NewSignal(cfg.AdBlockEnabled()),
 		addOpen:           ui.NewSignal(false),
+		addPreset:         ui.NewSignal(""),
 		addName:           ui.NewSignal(""),
 		addURL:            ui.NewSignal("https://"),
 		removeOpen:        ui.NewSignal(false),
@@ -362,7 +364,7 @@ func (a *spikeApp) saveSelectedService() {
 	a.applyAdBlockToPages(false)
 }
 
-func (a *spikeApp) addCustomService(name, rawURL string) {
+func (a *spikeApp) addCustomService(name, rawURL, presetID string) {
 	name = strings.TrimSpace(name)
 	rawURL = strings.TrimSpace(rawURL)
 	if name == "" || rawURL == "" {
@@ -380,6 +382,9 @@ func (a *spikeApp) addCustomService(name, rawURL string) {
 	}
 	a.mu.Unlock()
 	spec := services.Spec{ID: id, Name: name, URL: rawURL}
+	if p, ok := services.PresetByID(presetID); ok && p.Name == name && p.URL == rawURL {
+		spec.InAppHosts = append([]string(nil), p.InAppHosts...)
+	}
 	entry := a.newEntry(spec)
 	next := append(append([]*serviceEntry(nil), a.panels.svcList.Peek()...), entry)
 	a.panels.svcList.Set(next)
@@ -502,6 +507,7 @@ func (a *spikeApp) servicesPanel() {
 			})
 			ui.Spacer()
 			ui.Button("+ Add Service").Style(primaryBtnSt, s.Width(s.Fill)).OnClick(func() {
+				a.panels.addPreset.Set("")
 				a.panels.addName.Set("")
 				a.panels.addURL.Set("https://")
 				a.panels.addOpen.Set(true)
@@ -641,9 +647,35 @@ func (a *spikeApp) servicesPanel() {
 	})
 
 	// Add-service modal dialog.
+	presets := services.PopularPresets()
+	presetOptions := make([]string, 0, len(presets)+1)
+	presetOptions = append(presetOptions, "")
+	for _, p := range presets {
+		presetOptions = append(presetOptions, p.ID)
+	}
 	ui.Dialog(a.panels.addOpen, func(panel ui.Element) {
 		panel.Style(dialogCardSt).Children(func() {
 			ui.Text("Add Service").Style(s.FontSize(16), s.FontWeight(s.Bold))
+			ui.Text("Popular services").Style(fieldLabelSt)
+			ui.SelectNamed(a.panels.addPreset, presetOptions, func(v string) string {
+				if v == "" {
+					return "Custom or type below"
+				}
+				if p, ok := services.PresetByID(v); ok {
+					return p.Name
+				}
+				return v
+			}).Style(inputSt)
+			ui.Effect(func() {
+				id := a.panels.addPreset.Get()
+				if id == "" {
+					return
+				}
+				if p, ok := services.PresetByID(id); ok {
+					a.panels.addName.Set(p.Name)
+					a.panels.addURL.Set(p.URL)
+				}
+			})
 			ui.Text("Display name").Style(fieldLabelSt)
 			ui.TextInput(a.panels.addName).Placeholder("Linear").Style(inputSt)
 			ui.Text("URL").Style(fieldLabelSt)
@@ -653,7 +685,7 @@ func (a *spikeApp) servicesPanel() {
 					a.panels.addOpen.Set(false)
 				}).Children(func() { ui.Text("Cancel") })
 				ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
-					a.addCustomService(a.panels.addName.Peek(), a.panels.addURL.Peek())
+					a.addCustomService(a.panels.addName.Peek(), a.panels.addURL.Peek(), a.panels.addPreset.Peek())
 				}).Children(func() { ui.Text("Add") })
 			})
 		})

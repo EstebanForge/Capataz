@@ -518,6 +518,7 @@ func (a *spikeApp) view() {
 				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, func() {
 					a.panelHeader("Services & Mods", func() {
 						ui.ButtonBase().Style(primaryBtnSt).OnClick(func() {
+							a.panels.addPreset.Set("")
 							a.panels.addName.Set("")
 							a.panels.addURL.Set("https://")
 							a.panels.addOpen.Set(true)

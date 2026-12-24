@@ -45,7 +45,11 @@ func (s Spec) InAppAllowed(rawURL string) bool {
 		return true
 	}
 	for _, h := range s.InAppHosts {
-		if strings.ToLower(strings.TrimSpace(h)) == host {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == host {
+			return true
+		}
+		if strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:]) {
 			return true
 		}
 	}

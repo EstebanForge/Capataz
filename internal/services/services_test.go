@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -288,5 +289,35 @@ func TestSpecInAppAllowed(t *testing.T) {
 	}
 	if spec.InAppAllowed("https://github.com/EstebanForge/Capataz") {
 		t.Fatalf("expected external host to open in OS browser")
+	}
+}
+
+func TestPopularPresets(t *testing.T) {
+	presets := PopularPresets()
+	if len(presets) != 15 {
+		t.Fatalf("PopularPresets() = %d, want 15", len(presets))
+	}
+	seen := map[string]bool{}
+	for _, p := range presets {
+		if p.ID == "" || p.Name == "" || !strings.HasPrefix(p.URL, "https://") {
+			t.Fatalf("invalid preset %+v", p)
+		}
+		if seen[p.ID] {
+			t.Fatalf("duplicate preset id %q", p.ID)
+		}
+		seen[p.ID] = true
+		if _, ok := PresetByID(p.ID); !ok {
+			t.Fatalf("PresetByID(%q) not found", p.ID)
+		}
+	}
+}
+
+func TestSpecInAppAllowedWildcard(t *testing.T) {
+	spec := Spec{URL: "https://id.atlassian.com/login", InAppHosts: []string{"*.atlassian.net"}}
+	if !spec.InAppAllowed("https://acme.atlassian.net/jira") {
+		t.Fatalf("expected wildcard host to be allowed")
+	}
+	if spec.InAppAllowed("https://atlassian.net.evil.example/") {
+		t.Fatalf("expected suffix trick host to be denied")
 	}
 }

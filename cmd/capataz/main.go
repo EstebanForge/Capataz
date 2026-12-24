@@ -406,6 +406,11 @@ func (a *spikeApp) loadIcon(e *serviceEntry) {
 		log.Printf("service=%s event=icon_missing err=%v", e.spec.ID, err)
 		return
 	}
+	if bordered, err := icons.WithWhiteBorder(data, 2); err == nil {
+		data = bordered
+	} else {
+		log.Printf("service=%s event=icon_border err=%v", e.spec.ID, err)
+	}
 	if shadowed, err := icons.WithDropShadow(data); err == nil {
 		data = shadowed
 	} else {

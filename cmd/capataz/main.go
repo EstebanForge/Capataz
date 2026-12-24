@@ -177,7 +177,7 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		}
 		if mod != nil {
 			if a.bridge != nil {
-				a.bridge.RegisterToken(mod.Token(), mod)
+				a.bridge.RegisterToken(e.spec.ID, mod.Token(), mod)
 			}
 			if origin := serviceOrigin(url); origin != "" {
 				pageOpts.PreloadScript = mod.BuildPreloadScript()

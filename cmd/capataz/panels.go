@@ -390,6 +390,9 @@ func (a *spikeApp) confirmRemoveService() {
 	a.mu.Lock()
 	delete(a.byID, id)
 	a.mu.Unlock()
+	if a.bridge != nil {
+		a.bridge.UnregisterToken(id)
+	}
 	a.panels.svcList.Set(next)
 	a.panels.removeOpen.Set(false)
 	a.panels.removeDeleteData.Set(false)

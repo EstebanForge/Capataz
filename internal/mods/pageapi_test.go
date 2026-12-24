@@ -25,7 +25,7 @@ func TestPageAPIDeniesCallsWithoutToken(t *testing.T) {
 		secrets: map[string]struct{}{"token": {}},
 		token:   "demo-token",
 	}
-	bridge.RegisterToken(mod.Token(), mod)
+	bridge.RegisterToken("demo", mod.Token(), mod)
 
 	ctx := context.Background()
 	if _, err := api.SecretNames(ctx, ""); err == nil {
@@ -63,8 +63,8 @@ func TestPageAPIRefusesTokenOfAnotherMod(t *testing.T) {
 
 	first := &Mod{Manifest: Manifest{ID: "first", Secrets: []string{"token"}}, secrets: map[string]struct{}{"token": {}}, token: "first-token"}
 	second := &Mod{Manifest: Manifest{ID: "second", Secrets: []string{"token"}}, secrets: map[string]struct{}{"token": {}}, token: "second-token"}
-	bridge.RegisterToken(first.Token(), first)
-	bridge.RegisterToken(second.Token(), second)
+	bridge.RegisterToken("first", first.Token(), first)
+	bridge.RegisterToken("second", second.Token(), second)
 
 	page := &mygo.Page{}
 	bridge.RegisterPage(page, first)

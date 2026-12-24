@@ -61,6 +61,7 @@ type Bridge struct {
 	mu      sync.RWMutex
 	pages   map[*mygo.Page]*Mod
 	tokens  map[string]*Mod
+	svcTok  map[string]string
 	secrets *Store
 	storage *Store
 	client  *http.Client
@@ -73,6 +74,7 @@ func NewBridge(secrets, storage *Store, onBadge func(string, int), onNotif func(
 	return &Bridge{
 		pages:   map[*mygo.Page]*Mod{},
 		tokens:  map[string]*Mod{},
+		svcTok:  map[string]string{},
 		secrets: secrets,
 		storage: storage,
 		onBadge: onBadge,
@@ -100,25 +102,31 @@ func (b *Bridge) UnregisterPage(page *mygo.Page) {
 	b.mu.Unlock()
 }
 
-// RegisterToken gives a capability token to a mod. Only the pages that know
-// the token reach the capabilities of the mod.
-func (b *Bridge) RegisterToken(token string, mod *Mod) {
+// RegisterToken gives a capability token to a mod of a service. Only the
+// pages that know the token reach the capabilities of the mod. The token of
+// a service replaces the token it had before, so a reloaded service leaves
+// no token behind that still grants its capabilities.
+func (b *Bridge) RegisterToken(serviceID, token string, mod *Mod) {
 	if token == "" || mod == nil {
 		return
 	}
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if old, ok := b.svcTok[serviceID]; ok && old != token {
+		delete(b.tokens, old)
+	}
 	b.tokens[token] = mod
-	b.mu.Unlock()
+	b.svcTok[serviceID] = token
 }
 
-// UnregisterToken drops the capability token of a mod.
-func (b *Bridge) UnregisterToken(token string) {
-	if token == "" {
-		return
-	}
+// UnregisterToken drops the capability token of a service.
+func (b *Bridge) UnregisterToken(serviceID string) {
 	b.mu.Lock()
-	delete(b.tokens, token)
-	b.mu.Unlock()
+	defer b.mu.Unlock()
+	if old, ok := b.svcTok[serviceID]; ok {
+		delete(b.tokens, old)
+		delete(b.svcTok, serviceID)
+	}
 }
 
 // resolveToken returns the mod of the token, or an error when no mod holds

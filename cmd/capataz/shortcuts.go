@@ -11,6 +11,7 @@ import (
 const quickSwitchPreload = `(function() {
   'use strict';
   var mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
+  if (mac) return;
   var send = function(e) {
     try {
       window.mygo.call('capatazui.SetModifierHeld', mac ? !!e.metaKey : !!e.ctrlKey);
@@ -23,7 +24,7 @@ const quickSwitchPreload = `(function() {
   window.addEventListener('mousedown', send, true);
   window.addEventListener('blur', function() {
     try { window.mygo.call('capatazui.SetModifierHeld', false); } catch (err) {}
-  }, true);
+  });
 })();
 `
 

@@ -520,9 +520,7 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 
 func (a *spikeApp) view() {
 	ui.Current().SetTheme(capatazTheme())
-	ui.Watch(func() bool { return ui.Current().Modifiers()&ui.Cmd != 0 }, func(v, _ bool) {
-		a.cmdHeld.Set(v)
-	})
+	watchUIModifiers(a)
 	bar := ui.Current().TitleBar()
 	ui.Row().Style(fillStyle).Children(func() {
 		a.sidebar(bar)
@@ -814,6 +812,7 @@ func main() {
 			}
 		})
 		app.win.OnBlur(func() { app.cmdHeld.Set(false) })
+		watchNativeModifier(app)
 		app.setupTray()
 		app.startAdBlock()
 

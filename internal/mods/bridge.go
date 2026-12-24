@@ -3,6 +3,8 @@ package mods
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -41,10 +43,24 @@ type NotifyRequest struct {
 	Body  string `json:"body"`
 }
 
-// Bridge exposes mod capabilities to MyGo pages bound via mygo.BindAs.
+// NewToken returns a random capability token. The token of a mod lives in
+// the closure of the preload script of the mod, where the scripts of the
+// service page cannot read it, and every call of the mod carries it.
+func NewToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// Bridge holds the capabilities of the mods of the app. Pages reach them
+// through the PageAPI, which MyGo binds for page JavaScript: the methods of
+// the Bridge itself stay out of reach of a page.
 type Bridge struct {
 	mu      sync.RWMutex
 	pages   map[*mygo.Page]*Mod
+	tokens  map[string]*Mod
 	secrets *Store
 	storage *Store
 	client  *http.Client
@@ -56,6 +72,7 @@ type Bridge struct {
 func NewBridge(secrets, storage *Store, onBadge func(string, int), onNotif func(string, NotifyRequest)) *Bridge {
 	return &Bridge{
 		pages:   map[*mygo.Page]*Mod{},
+		tokens:  map[string]*Mod{},
 		secrets: secrets,
 		storage: storage,
 		onBadge: onBadge,
@@ -73,7 +90,7 @@ func (b *Bridge) RegisterPage(page *mygo.Page, mod *Mod) {
 	b.mu.Unlock()
 }
 
-// UnregisterPage removes a page association from the bridge.
+// UnregisterPage drops the association of a page.
 func (b *Bridge) UnregisterPage(page *mygo.Page) {
 	if page == nil {
 		return
@@ -83,27 +100,68 @@ func (b *Bridge) UnregisterPage(page *mygo.Page) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) modFor(ctx context.Context) (*Mod, error) {
+// RegisterToken gives a capability token to a mod. Only the pages that know
+// the token reach the capabilities of the mod.
+func (b *Bridge) RegisterToken(token string, mod *Mod) {
+	if token == "" || mod == nil {
+		return
+	}
+	b.mu.Lock()
+	b.tokens[token] = mod
+	b.mu.Unlock()
+}
+
+// UnregisterToken drops the capability token of a mod.
+func (b *Bridge) UnregisterToken(token string) {
+	if token == "" {
+		return
+	}
+	b.mu.Lock()
+	delete(b.tokens, token)
+	b.mu.Unlock()
+}
+
+// resolveToken returns the mod of the token, or an error when no mod holds
+// it.
+func (b *Bridge) resolveToken(token string) (*Mod, error) {
+	if token == "" {
+		return nil, errors.New("mods: missing capability token")
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	mod := b.tokens[token]
+	if mod == nil {
+		return nil, errors.New("mods: unknown capability token")
+	}
+	return mod, nil
+}
+
+// modForToken returns the mod of the token, when the caller may act as it.
+// The token alone grants the capabilities of the mod. A caller whose page
+// belongs to another mod is refused: the token of one mod cannot drive the
+// capabilities of another.
+func (b *Bridge) modForToken(ctx context.Context, token string) (*Mod, error) {
+	mod, err := b.resolveToken(token)
+	if err != nil {
+		return nil, err
+	}
 	page := mygo.CallerPage(ctx)
 	if page == nil {
 		return nil, errors.New("mods: caller page unavailable")
 	}
-	b.mu.RLock()
-	r := b.pages[page]
-	b.mu.RUnlock()
-	if r == nil {
-		return nil, errors.New("mods: no mod registered for this page")
-	}
-	return r, nil
+	return b.checkPageOwner(page, mod)
 }
 
-// HTTP performs an allowlisted HTTPS request and injects manifest secrets in Go.
-func (b *Bridge) HTTP(ctx context.Context, req HTTPRequest) (HTTPResponse, error) {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return HTTPResponse{}, err
+// checkPageOwner refuses a page that is registered to another mod: the token
+// of one mod cannot drive the capabilities of another.
+func (b *Bridge) checkPageOwner(page *mygo.Page, mod *Mod) (*Mod, error) {
+	b.mu.RLock()
+	owner := b.pages[page]
+	b.mu.RUnlock()
+	if owner != nil && owner != mod {
+		return nil, errors.New("mods: capability token of another mod")
 	}
-	return b.DoHTTP(ctx, r, req)
+	return mod, nil
 }
 
 // DoHTTP executes an allowlisted HTTPS request on behalf of r.
@@ -241,21 +299,13 @@ func (b *Bridge) expandSecrets(r *Mod, tmpl string) (string, error) {
 	return out, nil
 }
 
-// SecretNames returns configured secret names for the caller mod, never values.
-func (b *Bridge) SecretNames(ctx context.Context) ([]string, error) {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return nil, err
-	}
+// secretNames returns the configured secret names of r, never values.
+func (b *Bridge) secretNames(r *Mod) ([]string, error) {
 	return b.secrets.Keys(r.Manifest.ID)
 }
 
-// HasSecret reports whether a declared secret is configured for the caller mod.
-func (b *Bridge) HasSecret(ctx context.Context, name string) (bool, error) {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return false, err
-	}
+// hasSecret reports whether a declared secret of r is configured.
+func (b *Bridge) hasSecret(r *Mod, name string) (bool, error) {
 	if !r.SecretAllowed(name) {
 		return false, fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
@@ -263,73 +313,46 @@ func (b *Bridge) HasSecret(ctx context.Context, name string) (bool, error) {
 	return ok && v != "", err
 }
 
-// SetSecret writes a declared secret value into Go storage for the caller mod.
-func (b *Bridge) SetSecret(ctx context.Context, name, value string) error {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return err
-	}
+// setSecret writes a declared secret value into Go storage for r.
+func (b *Bridge) setSecret(r *Mod, name, value string) error {
 	if !r.SecretAllowed(name) {
 		return fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	return b.secrets.Set(r.Manifest.ID, name, value)
 }
 
-// DeleteSecret removes a declared secret value for the caller mod.
-func (b *Bridge) DeleteSecret(ctx context.Context, name string) error {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return err
-	}
+// deleteSecret removes a declared secret value of r.
+func (b *Bridge) deleteSecret(r *Mod, name string) error {
 	if !r.SecretAllowed(name) {
 		return fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	return b.secrets.Delete(r.Manifest.ID, name)
 }
 
-// StorageGet returns the stored string value for key, or empty string if missing.
-func (b *Bridge) StorageGet(ctx context.Context, key string) (string, error) {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return "", err
-	}
+// storageGet returns the stored string value of key of r, or empty string
+// when missing.
+func (b *Bridge) storageGet(r *Mod, key string) (string, error) {
 	v, _, err := b.storage.Get(r.Manifest.ID, key)
 	return v, err
 }
 
-// StorageSet writes key=value into per-mod storage.
-func (b *Bridge) StorageSet(ctx context.Context, key, value string) error {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return err
-	}
+// storageSet writes key=value into the per-mod storage of r.
+func (b *Bridge) storageSet(r *Mod, key, value string) error {
 	return b.storage.Set(r.Manifest.ID, key, value)
 }
 
-// StorageDelete removes key from per-mod storage.
-func (b *Bridge) StorageDelete(ctx context.Context, key string) error {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return err
-	}
+// storageDelete removes key from the per-mod storage of r.
+func (b *Bridge) storageDelete(r *Mod, key string) error {
 	return b.storage.Delete(r.Manifest.ID, key)
 }
 
-// StorageKeys returns all sorted keys in per-mod storage.
-func (b *Bridge) StorageKeys(ctx context.Context) ([]string, error) {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return nil, err
-	}
+// storageKeys returns all sorted keys in the per-mod storage of r.
+func (b *Bridge) storageKeys(r *Mod) ([]string, error) {
 	return b.storage.Keys(r.Manifest.ID)
 }
 
-// SetBadge updates the caller service's unread badge count.
-func (b *Bridge) SetBadge(ctx context.Context, count int) error {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return err
-	}
+// setBadge updates the unread badge count of the service of r.
+func (b *Bridge) setBadge(r *Mod, count int) error {
 	if count < 0 {
 		count = 0
 	}
@@ -339,12 +362,8 @@ func (b *Bridge) SetBadge(ctx context.Context, count int) error {
 	return nil
 }
 
-// Notify displays a native desktop notification on behalf of the caller mod.
-func (b *Bridge) Notify(ctx context.Context, req NotifyRequest) error {
-	r, err := b.modFor(ctx)
-	if err != nil {
-		return err
-	}
+// notify displays a native desktop notification on behalf of r.
+func (b *Bridge) notify(r *Mod, req NotifyRequest) error {
 	if b.onNotif != nil {
 		b.onNotif(r.Manifest.ID, req)
 	}

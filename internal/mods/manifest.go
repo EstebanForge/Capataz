@@ -41,6 +41,17 @@ type Mod struct {
 	allowed    map[string]struct{}
 	popupHosts map[string]struct{}
 	secrets    map[string]struct{}
+	token      string
+}
+
+// Token returns the capability token of the mod. The token authorizes the
+// calls of the mod: it stays in the closure of the preload script of the
+// mod, where the scripts of the service page cannot read it.
+func (r *Mod) Token() string {
+	if r == nil {
+		return ""
+	}
+	return r.token
 }
 
 // BaseDir returns the per-user mods directory.
@@ -149,6 +160,11 @@ func LoadFromDir(dir string) (*Mod, error) {
 		return nil, fmt.Errorf("mods: css: %w", err)
 	}
 
+	token, err := NewToken()
+	if err != nil {
+		return nil, fmt.Errorf("mods: token: %w", err)
+	}
+
 	return &Mod{
 		Manifest:   m,
 		Dir:        realDir,
@@ -157,6 +173,7 @@ func LoadFromDir(dir string) (*Mod, error) {
 		allowed:    allowed,
 		popupHosts: popupHosts,
 		secrets:    secrets,
+		token:      token,
 	}, nil
 }
 

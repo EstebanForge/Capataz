@@ -176,6 +176,9 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 			a.status.Set(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
 		}
 		if mod != nil {
+			if a.bridge != nil {
+				a.bridge.RegisterToken(mod.Token(), mod)
+			}
 			if origin := serviceOrigin(url); origin != "" {
 				pageOpts.PreloadScript = mod.BuildPreloadScript()
 				pageOpts.TrustedOrigins = []string{origin}
@@ -749,7 +752,7 @@ func main() {
 				})
 			},
 		)
-		mygo.BindAs("capataz", app.bridge)
+		mygo.BindAs("capataz", mods.NewPageAPI(app.bridge))
 	} else {
 		log.Printf("mod bridge disabled: %v", err)
 	}

@@ -19,6 +19,7 @@ A recipe is a directory with a manifest, userscripts, and CSS.
   - `capataz.notify`, `capataz.badge`: native notifications and badges.
   - `capataz.storage`: small per-recipe key-value state.
 - The bridge is passed in a closure. It is not attached to `window`, because the service page is untrusted and shares the JS world.
+- The closure also holds a capability token of the mod, which every bridge call carries and Go checks. The service page shares the JS world with the preload script, so a script of the page cannot read the token and cannot drive the bridge without it.
 
 ## Consequences
 

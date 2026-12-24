@@ -255,3 +255,184 @@ func TestDoHTTPHostAllowlistAndSecretInjection(t *testing.T) {
 		t.Fatalf("injected headers = auth:%q acct:%q", gotAuth, gotAccount)
 	}
 }
+
+func TestLoadFromDirCapabilitiesAndHTTPRules(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "manifest.json"), `{
+		"id": "rules",
+		"name": "Rules",
+		"capabilities": ["http", "storage"],
+		"hosts": ["api.example.com"],
+		"host_methods": {"api.example.com": ["GET", "POST"]},
+		"host_paths": {"api.example.com": ["/v2/"]}
+	}`)
+	r, err := LoadFromDir(dir)
+	if err != nil {
+		t.Fatalf("LoadFromDir() error: %v", err)
+	}
+	if !r.HasCapability(CapabilityHTTP) || !r.HasCapability(CapabilityStorage) {
+		t.Fatalf("declared capabilities missing")
+	}
+	if r.HasCapability(CapabilitySecrets) || r.HasCapability(CapabilityNotify) || r.HasCapability(CapabilityBadge) {
+		t.Fatalf("undeclared capabilities must be denied")
+	}
+	if !r.MethodAllowed("api.example.com", "GET") || !r.MethodAllowed("api.example.com", "POST") {
+		t.Fatalf("declared methods must be allowed")
+	}
+	if r.MethodAllowed("api.example.com", "DELETE") {
+		t.Fatalf("undeclared method must be denied")
+	}
+	if !r.PathAllowed("api.example.com", "/v2/time_entries") || r.PathAllowed("api.example.com", "/v1/time_entries") {
+		t.Fatalf("path prefixes not enforced")
+	}
+}
+
+func TestLoadFromDirRejectsBadCapabilityAndHTTPRules(t *testing.T) {
+	cases := map[string]string{
+		"unknown capability":        `{"id":"ok","name":"Bad","capabilities":["root"]}`,
+		"host_methods unknown host": `{"id":"ok","name":"Bad","hosts":["a.example"],"host_methods":{"b.example":["GET"]}}`,
+		"host_methods bad method":   `{"id":"ok","name":"Bad","hosts":["a.example"],"host_methods":{"a.example":["TRACE"]}}`,
+		"host_paths bad prefix":     `{"id":"ok","name":"Bad","hosts":["a.example"],"host_paths":{"a.example":["v2"]}}`,
+		"host_paths dotdot":         `{"id":"ok","name":"Bad","hosts":["a.example"],"host_paths":{"a.example":["/v2/../"]}}`,
+	}
+	for name, manifest := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "manifest.json"), manifest)
+			if _, err := LoadFromDir(dir); err == nil {
+				t.Fatalf("expected error for %s", name)
+			}
+		})
+	}
+}
+
+func TestDoHTTPPathMethodAndLimits(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := u.Hostname()
+
+	r := &Mod{
+		Manifest: Manifest{ID: "limits", Hosts: []string{host}},
+		allowed:  map[string]struct{}{host: {}},
+		hostMethods: map[string]map[string]struct{}{
+			host: {"GET": {}},
+		},
+		hostPaths: map[string][]string{host: {"/v2/"}},
+	}
+	bridge := NewBridge(NewStore(t.TempDir()), NewStore(t.TempDir()), nil, nil)
+	bridge.client = srv.Client()
+
+	if _, err := bridge.DoHTTP(context.Background(), r, HTTPRequest{Method: "POST", URL: srv.URL + "/v2/x"}); err == nil {
+		t.Fatalf("expected disallowed method to be rejected")
+	}
+	if _, err := bridge.DoHTTP(context.Background(), r, HTTPRequest{Method: "GET", URL: srv.URL + "/v1/x"}); err == nil {
+		t.Fatalf("expected disallowed path to be rejected")
+	}
+	if _, err := bridge.DoHTTP(context.Background(), r, HTTPRequest{Method: "GET", URL: srv.URL + "/v2/x", Body: strings.Repeat("a", maxRequestBytes+1)}); err == nil {
+		t.Fatalf("expected oversized body to be rejected")
+	}
+	if _, err := bridge.DoHTTP(context.Background(), r, HTTPRequest{Method: "GET", URL: srv.URL + "/v2/x"}); err != nil {
+		t.Fatalf("expected allowed request to succeed: %v", err)
+	}
+}
+
+func TestDoHTTPRedirectRecomputesInjectedHeaders(t *testing.T) {
+	var gotAuth, gotOther string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/start":
+			http.Redirect(w, r, "https://"+r.Host+"/v2/end", http.StatusFound)
+		case "/v2/end":
+			gotAuth = r.Header.Get("Authorization")
+			gotOther = r.Header.Get("X-Other")
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := u.Hostname()
+
+	secrets := NewStore(t.TempDir())
+	if err := secrets.Set("redir", "tok", "secret-1"); err != nil {
+		t.Fatal(err)
+	}
+	r := &Mod{
+		Manifest: Manifest{
+			ID:      "redir",
+			Hosts:   []string{host},
+			Secrets: []string{"tok"},
+			InjectSecrets: map[string]SecretInjection{
+				host: {Headers: map[string]string{"Authorization": "Bearer {{tok}}"}},
+			},
+		},
+		allowed: map[string]struct{}{host: {}},
+		secrets: map[string]struct{}{"tok": {}},
+	}
+	bridge := NewBridge(secrets, NewStore(t.TempDir()), nil, nil)
+	bridge.client = srv.Client()
+
+	if _, err := bridge.DoHTTP(context.Background(), r, HTTPRequest{Method: "GET", URL: srv.URL + "/v2/start", Headers: map[string]string{"X-Other": "keep"}}); err != nil {
+		t.Fatalf("DoHTTP() error: %v", err)
+	}
+	if gotAuth != "Bearer secret-1" {
+		t.Fatalf("redirect lost injected Authorization: %q", gotAuth)
+	}
+	if gotOther != "keep" {
+		t.Fatalf("redirect lost non-reserved header: %q", gotOther)
+	}
+}
+
+func TestBlockNonPublicIP(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1:443", "[::1]:443", "10.0.0.1:443", "192.168.1.1:443", "169.254.1.1:443", "0.0.0.0:443", "100.64.0.1:443"} {
+		if err := blockNonPublicIP("tcp", addr, nil); err == nil {
+			t.Fatalf("expected %s to be blocked", addr)
+		}
+	}
+	if err := blockNonPublicIP("tcp", "93.184.216.34:443", nil); err != nil {
+		t.Fatalf("expected public address to be allowed: %v", err)
+	}
+}
+
+func TestNotifyPrefixAndSanitize(t *testing.T) {
+	var got NotifyRequest
+	bridge := NewBridge(NewStore(t.TempDir()), NewStore(t.TempDir()), nil, func(_ string, req NotifyRequest) {
+		got = req
+	})
+	r := &Mod{Manifest: Manifest{ID: "demo", Name: "Demo Mod"}}
+	if err := bridge.notify(r, NotifyRequest{Title: "Hi\x00 there", Body: strings.Repeat("b", 600)}); err != nil {
+		t.Fatalf("notify() error: %v", err)
+	}
+	if !strings.HasPrefix(got.Title, "Demo Mod: Hi there") {
+		t.Fatalf("title = %q", got.Title)
+	}
+	if strings.Contains(got.Title, "\x00") {
+		t.Fatalf("control characters not stripped")
+	}
+	if len(got.Body) > 500 {
+		t.Fatalf("body not truncated: %d", len(got.Body))
+	}
+}
+
+func TestStoreLimits(t *testing.T) {
+	store := NewStore(t.TempDir())
+	if err := store.Set("demo", "", "v"); err == nil {
+		t.Fatalf("expected empty key to be rejected")
+	}
+	if err := store.Set("demo", strings.Repeat("k", maxKeyBytes+1), "v"); err == nil {
+		t.Fatalf("expected oversized key to be rejected")
+	}
+	if err := store.Set("demo", "k", strings.Repeat("v", maxValueBytes+1)); err == nil {
+		t.Fatalf("expected oversized value to be rejected")
+	}
+}

@@ -154,6 +154,7 @@ type panelState struct {
 	svcList    *ui.Signal[[]*serviceEntry]
 
 	// Selected service editor fields.
+	secretInputs   map[string]*ui.Signal[string]
 	editName       *ui.Signal[string]
 	editURL        *ui.Signal[string]
 	editUA         *ui.Signal[string]
@@ -193,6 +194,7 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState 
 	ps := &panelState{
 		selectedID:        ui.NewSignal(firstID),
 		svcList:           ui.NewSignalFunc(list, nil),
+		secretInputs:      make(map[string]*ui.Signal[string]),
 		editName:          ui.NewSignal(""),
 		editURL:           ui.NewSignal(""),
 		editUA:            ui.NewSignal(""),
@@ -239,6 +241,16 @@ func (ps *panelState) loadEntry(e *serviceEntry) {
 	ps.editEnabled.Set(!e.spec.Disabled)
 	ps.editModEnabled.Set(!e.spec.ModDisabled)
 	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(ps.adBlockGlobal))
+}
+
+func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
+	key := serviceID + "/" + name
+	if sig, ok := ps.secretInputs[key]; ok {
+		return sig
+	}
+	sig := ui.NewSignal("")
+	ps.secretInputs[key] = sig
+	return sig
 }
 
 func (a *spikeApp) openServices() {
@@ -561,6 +573,45 @@ func (a *spikeApp) servicesPanel() {
 						}
 						if len(m.Manifest.PopupHosts) > 0 {
 							ui.Text("Popups: " + strings.Join(m.Manifest.PopupHosts, ", ")).Style(metaSt)
+						}
+						if len(m.Manifest.Capabilities) > 0 {
+							ui.Text("Capabilities: " + strings.Join(m.Manifest.Capabilities, ", ")).Style(metaSt)
+						}
+						if len(m.Manifest.Secrets) > 0 && a.bridge != nil {
+							ui.Text("Secrets (stored by Capataz, never exposed to page JS)").Style(fieldLabelSt)
+							for _, name := range m.Manifest.Secrets {
+								sig := a.panels.secretInput(id, name)
+								status := "not set"
+								if has, err := a.bridge.HasSecret(m, name); err == nil && has {
+									status = "set"
+								}
+								ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+									ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+										ui.Text(name + " (" + status + ")").Style(metaSt)
+										ui.TextInput(sig).Password(true).Placeholder("New value").Style(inputSt)
+									})
+									ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+										val := strings.TrimSpace(sig.Peek())
+										if val == "" {
+											a.status.Set(name + ": enter a value")
+											return
+										}
+										if err := a.bridge.SetSecret(m, name, val); err != nil {
+											a.status.Set(name + ": " + err.Error())
+											return
+										}
+										sig.Set("")
+										a.status.Set(name + " saved")
+									}).Children(func() { ui.Text("Save") })
+									ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+										if err := a.bridge.DeleteSecret(m, name); err != nil {
+											a.status.Set(name + ": " + err.Error())
+											return
+										}
+										a.status.Set(name + " cleared")
+									}).Children(func() { ui.Text("Clear") })
+								})
+							}
 						}
 						ui.Row().Style(s.Gap(8)).Children(func() {
 							ui.ButtonBase().Style(toolBtnSt).OnClick(func() {

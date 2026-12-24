@@ -11,7 +11,12 @@ import (
 	"sync"
 )
 
-const maxStoreBytes = 256 << 10
+const (
+	maxStoreBytes = 256 << 10
+	maxKeyBytes   = 128
+	maxValueBytes = 64 << 10
+	maxStoreKeys  = 512
+)
 
 // Store persists small per-mod string maps as 0600 JSON files.
 type Store struct {
@@ -108,11 +113,20 @@ func (s *Store) Get(modID, key string) (string, bool, error) {
 
 // Set writes key=value for modID.
 func (s *Store) Set(modID, key, value string) error {
+	if key == "" || len(key) > maxKeyBytes {
+		return fmt.Errorf("mods: key must be 1..%d bytes", maxKeyBytes)
+	}
+	if len(value) > maxValueBytes {
+		return fmt.Errorf("mods: value exceeds %d bytes", maxValueBytes)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, err := s.readLocked(modID)
 	if err != nil {
 		return err
+	}
+	if _, exists := m[key]; !exists && len(m) >= maxStoreKeys {
+		return fmt.Errorf("mods: store exceeds %d keys", maxStoreKeys)
 	}
 	m[key] = value
 	return s.writeLocked(modID, m)

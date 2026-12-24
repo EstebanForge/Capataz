@@ -8,10 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -20,6 +23,13 @@ import (
 const (
 	httpTimeout      = 15 * time.Second
 	maxResponseBytes = 2 << 20
+	maxRequestBytes  = 1 << 20
+	maxHeaderCount   = 64
+	maxHeaderName    = 128
+	maxHeaderValue   = 4096
+	httpPerMinute    = 60
+	notifyPerMinute  = 10
+	badgePerMinute   = 30
 )
 
 // HTTPRequest describes an outbound request from a mod via Go.
@@ -65,8 +75,42 @@ type Bridge struct {
 	secrets *Store
 	storage *Store
 	client  *http.Client
+	limits  *rateLimiter
 	onBadge func(serviceID string, count int)
 	onNotif func(serviceID string, req NotifyRequest)
+}
+
+type rateBucket struct {
+	start time.Time
+	count int
+}
+
+type rateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*rateBucket
+}
+
+func newRateLimiter() *rateLimiter {
+	return &rateLimiter{buckets: map[string]*rateBucket{}}
+}
+
+func (l *rateLimiter) allow(key string, limit int, window time.Duration) bool {
+	if l == nil {
+		return true
+	}
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.buckets[key]
+	if b == nil || now.Sub(b.start) >= window {
+		l.buckets[key] = &rateBucket{start: now, count: 1}
+		return true
+	}
+	if b.count >= limit {
+		return false
+	}
+	b.count++
+	return true
 }
 
 // NewBridge creates a mod Bridge backed by secrets and storage stores.
@@ -77,6 +121,7 @@ func NewBridge(secrets, storage *Store, onBadge func(string, int), onNotif func(
 		svcTok:  map[string]string{},
 		secrets: secrets,
 		storage: storage,
+		limits:  newRateLimiter(),
 		onBadge: onBadge,
 		onNotif: onNotif,
 	}
@@ -144,10 +189,8 @@ func (b *Bridge) resolveToken(token string) (*Mod, error) {
 	return mod, nil
 }
 
-// modForToken returns the mod of the token, when the caller may act as it.
-// The token alone grants the capabilities of the mod. A caller whose page
-// belongs to another mod is refused: the token of one mod cannot drive the
-// capabilities of another.
+// modForToken returns the mod of the token when the calling page belongs to
+// it. Both the token and the page owner must match.
 func (b *Bridge) modForToken(ctx context.Context, token string) (*Mod, error) {
 	mod, err := b.resolveToken(token)
 	if err != nil {
@@ -160,16 +203,30 @@ func (b *Bridge) modForToken(ctx context.Context, token string) (*Mod, error) {
 	return b.checkPageOwner(page, mod)
 }
 
-// checkPageOwner refuses a page that is registered to another mod: the token
-// of one mod cannot drive the capabilities of another.
+// checkPageOwner requires the calling page to be registered to mod. A page
+// with no registered owner is refused.
 func (b *Bridge) checkPageOwner(page *mygo.Page, mod *Mod) (*Mod, error) {
 	b.mu.RLock()
 	owner := b.pages[page]
 	b.mu.RUnlock()
-	if owner != nil && owner != mod {
+	if owner == nil {
+		return nil, errors.New("mods: no mod registered for this page")
+	}
+	if owner != mod {
 		return nil, errors.New("mods: capability token of another mod")
 	}
 	return mod, nil
+}
+
+func (b *Bridge) logCall(mod *Mod, method, host string) {
+	if mod == nil {
+		return
+	}
+	if host == "" {
+		log.Printf("mod=%s event=bridge_call method=%s", mod.Manifest.ID, method)
+		return
+	}
+	log.Printf("mod=%s event=bridge_call method=%s host=%s", mod.Manifest.ID, method, host)
 }
 
 // DoHTTP executes an allowlisted HTTPS request on behalf of r.
@@ -188,15 +245,28 @@ func (b *Bridge) DoHTTP(ctx context.Context, r *Mod, req HTTPRequest) (HTTPRespo
 	if !r.HostAllowed(host) {
 		return HTTPResponse{}, fmt.Errorf("mods: host %q is not allowlisted", host)
 	}
+	if !r.PathAllowed(host, parsed.Path) {
+		return HTTPResponse{}, fmt.Errorf("mods: path %q is not allowed for host %q", parsed.Path, host)
+	}
+	if strings.Contains(parsed.Path, "/../") || strings.HasSuffix(parsed.Path, "/..") {
+		return HTTPResponse{}, errors.New("mods: path must not contain ..")
+	}
 
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	if method == "" {
 		method = http.MethodGet
 	}
-	switch method {
-	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead:
-	default:
-		return HTTPResponse{}, fmt.Errorf("mods: unsupported method %q", method)
+	if !r.MethodAllowed(host, method) {
+		return HTTPResponse{}, fmt.Errorf("mods: method %q is not allowed for host %q", method, host)
+	}
+	if len(req.Body) > maxRequestBytes {
+		return HTTPResponse{}, fmt.Errorf("mods: request body exceeds %d bytes", maxRequestBytes)
+	}
+	if len(req.Headers) > maxHeaderCount {
+		return HTTPResponse{}, fmt.Errorf("mods: too many headers (max %d)", maxHeaderCount)
+	}
+	if !b.limits.allow("http:"+r.Manifest.ID, httpPerMinute, time.Minute) {
+		return HTTPResponse{}, errors.New("mods: http rate limit exceeded")
 	}
 
 	var bodyReader io.Reader
@@ -217,7 +287,10 @@ func (b *Bridge) DoHTTP(ctx context.Context, r *Mod, req HTTPRequest) (HTTPRespo
 	}
 	for k, v := range req.Headers {
 		lower := strings.ToLower(strings.TrimSpace(k))
-		if lower == "host" || lower == "content-length" {
+		if lower == "" || len(k) > maxHeaderName || len(v) > maxHeaderValue {
+			return HTTPResponse{}, fmt.Errorf("mods: invalid header %q", k)
+		}
+		if isBlockedHeader(lower) {
 			continue
 		}
 		if _, blocked := reserved[lower]; blocked {
@@ -227,12 +300,8 @@ func (b *Bridge) DoHTTP(ctx context.Context, r *Mod, req HTTPRequest) (HTTPRespo
 	}
 
 	if hasInj {
-		for k, tmpl := range inj.Headers {
-			val, err := b.expandSecrets(r, tmpl)
-			if err != nil {
-				return HTTPResponse{}, err
-			}
-			outReq.Header.Set(k, val)
+		if err := b.applyInjections(r, host, outReq.Header); err != nil {
+			return HTTPResponse{}, err
 		}
 	}
 
@@ -267,22 +336,95 @@ func (b *Bridge) DoHTTP(ctx context.Context, r *Mod, req HTTPRequest) (HTTPRespo
 	}, nil
 }
 
+func isBlockedHeader(lower string) bool {
+	switch lower {
+	case "host", "content-length", "connection", "transfer-encoding", "upgrade",
+		"proxy-authorization", "proxy-connection", "te", "trailer", "keep-alive":
+		return true
+	}
+	return false
+}
+
+func (b *Bridge) applyInjections(r *Mod, host string, h http.Header) error {
+	inj, ok := r.Manifest.InjectSecrets[host]
+	if !ok {
+		return nil
+	}
+	for k, tmpl := range inj.Headers {
+		val, err := b.expandSecrets(r, tmpl)
+		if err != nil {
+			return err
+		}
+		h.Set(k, val)
+	}
+	return nil
+}
+
 func (b *Bridge) httpClient(r *Mod) *http.Client {
 	base := b.client
 	if base == nil {
-		base = &http.Client{Timeout: httpTimeout}
+		base = defaultHTTPClient()
 	}
 	c := *base
 	c.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 5 {
 			return errors.New("mods: too many redirects")
 		}
-		if next.URL.Scheme != "https" || !r.HostAllowed(next.URL.Hostname()) {
+		host := strings.ToLower(next.URL.Hostname())
+		if next.URL.Scheme != "https" || !r.HostAllowed(host) {
 			return fmt.Errorf("mods: redirect to disallowed host %q", next.URL.Hostname())
 		}
-		return nil
+		if !r.PathAllowed(host, next.URL.Path) {
+			return fmt.Errorf("mods: redirect to disallowed path %q", next.URL.Path)
+		}
+		if !r.MethodAllowed(host, next.Method) {
+			return fmt.Errorf("mods: redirect method %q is not allowed for host %q", next.Method, host)
+		}
+		for _, inj := range r.Manifest.InjectSecrets {
+			for k := range inj.Headers {
+				next.Header.Del(k)
+			}
+		}
+		if len(via) > 0 && !strings.EqualFold(via[len(via)-1].URL.Hostname(), host) {
+			next.Header.Del("Cookie")
+			next.Header.Del("Authorization")
+		}
+		return b.applyInjections(r, host, next.Header)
 	}
 	return &c
+}
+
+func defaultHTTPClient() *http.Client {
+	d := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   blockNonPublicIP,
+	}
+	return &http.Client{
+		Timeout:   httpTimeout,
+		Transport: &http.Transport{DialContext: d.DialContext},
+	}
+}
+
+func blockNonPublicIP(network, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return fmt.Errorf("mods: invalid address %q", address)
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return fmt.Errorf("mods: address %q is not allowed", ip)
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4[0] == 0 || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) {
+			return fmt.Errorf("mods: address %q is not allowed", ip)
+		}
+	}
+	return nil
 }
 
 func (b *Bridge) expandSecrets(r *Mod, tmpl string) (string, error) {
@@ -307,31 +449,28 @@ func (b *Bridge) expandSecrets(r *Mod, tmpl string) (string, error) {
 	return out, nil
 }
 
-// secretNames returns the configured secret names of r, never values.
-func (b *Bridge) secretNames(r *Mod) ([]string, error) {
-	return b.secrets.Keys(r.Manifest.ID)
-}
-
-// hasSecret reports whether a declared secret of r is configured.
-func (b *Bridge) hasSecret(r *Mod, name string) (bool, error) {
-	if !r.SecretAllowed(name) {
+// HasSecret reports whether a declared secret of r is configured.
+func (b *Bridge) HasSecret(r *Mod, name string) (bool, error) {
+	if r == nil || !r.SecretAllowed(name) {
 		return false, fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	v, ok, err := b.secrets.Get(r.Manifest.ID, name)
 	return ok && v != "", err
 }
 
-// setSecret writes a declared secret value into Go storage for r.
-func (b *Bridge) setSecret(r *Mod, name, value string) error {
-	if !r.SecretAllowed(name) {
+// SetSecret writes a declared secret value into Go storage for r. It is for
+// the native Capataz panel, never exposed to page JavaScript.
+func (b *Bridge) SetSecret(r *Mod, name, value string) error {
+	if r == nil || !r.SecretAllowed(name) {
 		return fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	return b.secrets.Set(r.Manifest.ID, name, value)
 }
 
-// deleteSecret removes a declared secret value of r.
-func (b *Bridge) deleteSecret(r *Mod, name string) error {
-	if !r.SecretAllowed(name) {
+// DeleteSecret removes a declared secret value of r. It is for the native
+// Capataz panel, never exposed to page JavaScript.
+func (b *Bridge) DeleteSecret(r *Mod, name string) error {
+	if r == nil || !r.SecretAllowed(name) {
 		return fmt.Errorf("mods: secret %q is not declared in manifest", name)
 	}
 	return b.secrets.Delete(r.Manifest.ID, name)
@@ -364,6 +503,12 @@ func (b *Bridge) setBadge(r *Mod, count int) error {
 	if count < 0 {
 		count = 0
 	}
+	if count > 9999 {
+		count = 9999
+	}
+	if !b.limits.allow("badge:"+r.Manifest.ID, badgePerMinute, time.Minute) {
+		return errors.New("mods: badge rate limit exceeded")
+	}
 	if b.onBadge != nil {
 		b.onBadge(r.Manifest.ID, count)
 	}
@@ -372,8 +517,33 @@ func (b *Bridge) setBadge(r *Mod, count int) error {
 
 // notify displays a native desktop notification on behalf of r.
 func (b *Bridge) notify(r *Mod, req NotifyRequest) error {
+	if !b.limits.allow("notify:"+r.Manifest.ID, notifyPerMinute, time.Minute) {
+		return errors.New("mods: notify rate limit exceeded")
+	}
+	title := strings.TrimSpace(sanitizeText(req.Title, 120))
+	body := strings.TrimSpace(sanitizeText(req.Body, 500))
+	if title == "" {
+		title = r.Manifest.Name
+	} else {
+		title = r.Manifest.Name + ": " + title
+	}
+	title = sanitizeText(title, 140)
 	if b.onNotif != nil {
-		b.onNotif(r.Manifest.ID, req)
+		b.onNotif(r.Manifest.ID, NotifyRequest{Title: title, Body: body})
 	}
 	return nil
+}
+
+func sanitizeText(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || r >= 0x20 {
+			return r
+		}
+		return -1
+	}, s)
+	runes := []rune(s)
+	if len(runes) > max {
+		return string(runes[:max])
+	}
+	return s
 }

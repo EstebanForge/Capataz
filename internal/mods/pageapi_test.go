@@ -23,19 +23,17 @@ func TestPageAPIDeniesCallsWithoutToken(t *testing.T) {
 			Secrets: []string{"token"},
 		},
 		secrets: map[string]struct{}{"token": {}},
+		caps:    map[Capability]struct{}{CapabilityHTTP: {}, CapabilitySecrets: {}, CapabilityStorage: {}},
 		token:   "demo-token",
 	}
 	bridge.RegisterToken("demo", mod.Token(), mod)
 
 	ctx := context.Background()
-	if _, err := api.SecretNames(ctx, ""); err == nil {
+	if _, err := api.HasSecret(ctx, "", "token"); err == nil {
 		t.Fatalf("expected a call without a token to be refused")
 	}
-	if _, err := api.SecretNames(ctx, "not-the-token"); err == nil {
+	if _, err := api.HasSecret(ctx, "not-the-token", "token"); err == nil {
 		t.Fatalf("expected a call with an unknown token to be refused")
-	}
-	if err := api.SetSecret(ctx, "not-the-token", "token", "value"); err == nil {
-		t.Fatalf("expected SetSecret with an unknown token to be refused")
 	}
 	if _, err := api.HTTP(ctx, "not-the-token", HTTPRequest{URL: "https://example.com/"}); err == nil {
 		t.Fatalf("expected HTTP with an unknown token to be refused")
@@ -75,6 +73,9 @@ func TestPageAPIRefusesTokenOfAnotherMod(t *testing.T) {
 	if _, err := bridge.checkPageOwner(page, first); err != nil {
 		t.Fatalf("expected the token of the own mod to be accepted: %v", err)
 	}
+	if _, err := bridge.checkPageOwner(&mygo.Page{}, first); err == nil {
+		t.Fatalf("expected an unregistered page to be refused")
+	}
 }
 
 // TestPreloadScriptKeepsTokenInClosure checks that the preload script of a
@@ -99,6 +100,11 @@ func TestPreloadScriptKeepsTokenInClosure(t *testing.T) {
 	}
 	if !strings.Contains(preload, "mygoCall('capataz.' + m, token, ...a)") {
 		t.Fatalf("preload must pass the token with every call")
+	}
+	for _, forbidden := range []string{"SetSecret", "DeleteSecret", "SecretNames", "secrets.set", "secrets.delete", "secrets.list"} {
+		if strings.Contains(preload, forbidden) {
+			t.Fatalf("preload must not expose %s", forbidden)
+		}
 	}
 	for _, want := range []string{
 		`__lock(window, 'JSON', __json);`,

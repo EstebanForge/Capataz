@@ -432,17 +432,7 @@ async function loadConfig() {
 }
 
 async function saveConfig(raw) {
-  const accountId = raw && typeof raw.accountId === 'string' ? raw.accountId.trim() : '';
-  const accessToken = raw && typeof raw.accessToken === 'string' ? raw.accessToken.trim() : '';
-  if (!accountId) {
-    throw new Error('Harvest Account ID is required.');
-  }
-  if (!accessToken) {
-    throw new Error('Harvest Personal Access Token is required.');
-  }
-  await capataz.secrets.set('harvest_account_id', accountId);
-  await capataz.secrets.set('harvest_token', accessToken);
-  return { baseUrl: DEFAULT_API_BASE_URL };
+  throw new Error('Set Harvest Account ID and Personal Access Token in Capataz > Services & Mods > Mod.');
 }
 
 const MODAL_STATE = Object.freeze({

@@ -1,6 +1,6 @@
 # Mods (extensions / mods)
 
-Capataz supports per-service mods (userscripts and CSS) loaded from the user config directory with an isolated Go bridge.
+Capataz supports per-service mods (userscripts and CSS) loaded from the user config directory with a Go bridge. See [ADR 0004](adr/0004-mod-threat-model.md) for the threat model.
 
 ## Directory layout
 
@@ -21,7 +21,14 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
   "version": "0.1.0",
   "preload": ["main.js"],
   "css": ["style.css"],
+  "capabilities": ["http", "secrets", "storage", "badge", "notify"],
   "hosts": ["api.harvestapp.com"],
+  "host_methods": {
+    "api.harvestapp.com": ["GET", "POST", "PATCH"]
+  },
+  "host_paths": {
+    "api.harvestapp.com": ["/v2/"]
+  },
   "popup_hosts": ["platform.harvestapp.com", "id.getharvest.com"],
   "secrets": ["harvest_account_id", "harvest_token"],
   "inject_secrets": {
@@ -40,9 +47,12 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
 | `id` | Lowercase identifier matching `[a-z0-9][a-z0-9_-]*` |
 | `name` | Human-readable mod name |
 | `version` | Optional version string |
-| `preload` | Relative JS paths injected in order inside an isolated closure |
+| `preload` | Relative JS paths injected in order inside a closure |
 | `css` | Relative CSS paths injected as `<style>` elements |
+| `capabilities` | Bridge capabilities granted to the mod: `http`, `secrets`, `storage`, `badge`, `notify`. Denied by default. |
 | `hosts` | Exact HTTPS hostnames the mod may call through `capataz.http` (no wildcards, ports, or paths) |
+| `host_methods` | Optional per-host allowed HTTP methods. Defaults to GET, POST, PUT, PATCH, DELETE, HEAD. |
+| `host_paths` | Optional per-host allowed path prefixes. Defaults to every path. |
 | `popup_hosts` | Exact HTTPS hostnames whose `window.open` / `target="_blank"` popups open in-app sharing the service's **Session** and `window.opener` |
 | `secrets` | Secret key names stored by Go in `secrets/<id>.json` (`0600`) |
 | `inject_secrets` | Per-host outbound header templates where Go substitutes `{{secret_name}}` |
@@ -51,17 +61,14 @@ All `preload` and `css` paths must be relative and stay inside the mod directory
 
 ## Bridge API
 
-Each userscript executes inside `(function(capataz) { ... })(capataz);`. The `capataz` object is not attached to `window`, so untrusted page scripts cannot access it directly.
+Each userscript executes inside `(function(capataz) { ... })(capataz);`. The `capataz` object is not attached to `window`. The service page shares the JS world with the mod, so treat this as convenience, not isolation.
 
 | Method | Behavior |
 |---|---|
 | `capataz.id` | Mod ID string |
 | `capataz.injectCSS(css)` | Inject a CSS string into the page |
 | `capataz.http({ method, url, headers, body })` | Execute an HTTPS request in Go against an allowlisted host; returns `{ status, headers, body }`. Bypasses page CSP/CORS. Redirects to non-allowlisted hosts are blocked. |
-| `capataz.secrets.list()` | Returns configured secret key names (never values) |
-| `capataz.secrets.has(name)` | Returns whether a declared secret is set |
-| `capataz.secrets.set(name, value)` | Saves a declared secret in Go storage (`0600`) |
-| `capataz.secrets.delete(name)` | Deletes a declared secret |
+| `capataz.secrets.has(name)` | Returns whether a declared secret is set. Secret values are entered in the native Capataz panel, never from page JS. |
 | `capataz.storage.get(key)` | Reads a string from per-mod storage (`storage/<id>.json`, `0600`) |
 | `capataz.storage.set(key, value)` | Writes a string to per-mod storage |
 | `capataz.storage.delete(key)` | Deletes a key from per-mod storage |
@@ -71,14 +78,18 @@ Each userscript executes inside `(function(capataz) { ... })(capataz);`. The `ca
 
 ## Security model
 
-- Services without an installed mod do not grant `TrustedOrigins`, so their webviews cannot call any Go methods.
-- Services with a mod grant `TrustedOrigins` only to that service's exact origin, and the Go bridge resolves the calling `*mygo.Page` to its own mod. One tab cannot read another tab's secrets or storage.
-- Every bridge call carries the capability token of the mod. The token lives in the closure of the preload script and is not attached to `window`. The page shares the JS world with the preload script, so the preload also locks the globals MyGo reads while sending a call (`JSON.stringify`, the array iterator, `toJSON` on the object and array prototypes): a page script cannot hook them to read the token, and a call without the token is refused. The token is replaced on service reload and dropped when the mod or service is disabled or removed.
-- Secret values are never returned to page JavaScript. Callers cannot override headers declared in `inject_secrets`.
+- The mod's script is trusted. The service page is untrusted and shares the JS world with the preload script.
+- The preload closure and the per-mod token are best-effort hardening. A hostile page can eventually reach any capability granted to the mod for the session. The token is not a security boundary.
+- Capabilities are denied by default and must be declared in the manifest. Each bridge call checks the manifest capability, the token, and that the calling page belongs to the mod.
+- `capataz.http` enforces exact HTTPS host allowlists, optional per-host methods and path prefixes, a request body cap, a response cap, a per-mod rate limit, and blocks loopback, private, link-local and multicast addresses after DNS resolution. Injected secret headers are recomputed on each redirect hop; cookies and authorization headers are dropped on cross-host redirects.
+- Secrets are entered in the native Capataz Services & Mods panel and stored in Go storage (`0600`). Page JavaScript cannot write or list them, and secret values are never returned to JS. `inject_secrets` substitutes them only in Go for allowlisted hosts.
+- Storage is namespaced per mod with key, value and size limits. Notifications are prefixed with the mod name, length-capped and rate-limited. Badge counts are clamped and rate-limited.
+- A compromised service page can still drive every capability the mod declared (HTTP calls within its allowlist, storage reads and writes, badge and notifications). Keep mod capabilities minimal and do not install mods on pages you do not trust.
+- Mod code is trusted local code. Secrets are stored as plaintext JSON at mode `0600`.
 
 ## Reference port
 
-A complete port of `ferdium-asana-harvest` lives in [mods/asana-harvest/](../mods/asana-harvest/). Copy it into your config directory to enable it on the Asana tab:
+A complete port of `ferdium-asana-harvest` lives in [mods/asana-harvest/](../mods/asana-harvest/). Set its secrets in Capataz > Services & Mods > Mod. Copy it into your config directory to enable it on the Asana tab:
 
 ```bash
 cp -R mods/asana-harvest ~/.config/Capataz/mods/asana-harvest

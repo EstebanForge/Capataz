@@ -37,6 +37,15 @@
         "minLength": 1
       }
     },
+    "capabilities": {
+      "type": "array",
+      "description": "Bridge capabilities granted to the mod. Denied by default: a mod without an entry cannot call that capability.",
+      "items": {
+        "type": "string",
+        "enum": ["http", "secrets", "storage", "badge", "notify"]
+      },
+      "uniqueItems": true
+    },
     "hosts": {
       "type": "array",
       "description": "Allowlisted HTTPS hostnames the mod may call through the Capataz Go bridge.",
@@ -45,6 +54,32 @@
         "minLength": 1
       },
       "uniqueItems": true
+    },
+    "host_methods": {
+      "type": "object",
+      "description": "Per-host allowed HTTP methods. Hosts without an entry allow GET, POST, PUT, PATCH, DELETE and HEAD.",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      }
+    },
+    "host_paths": {
+      "type": "object",
+      "description": "Per-host allowed path prefixes. Hosts without an entry allow every path.",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^/"
+        },
+        "minItems": 1,
+        "uniqueItems": true
+      }
     },
     "popup_hosts": {
       "type": "array",

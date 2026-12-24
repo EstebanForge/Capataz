@@ -11,14 +11,16 @@ import (
 const quickSwitchPreload = `(function() {
   'use strict';
   var mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
-  var sync = function(e) {
-    if (e.key !== 'Meta' && e.key !== 'Control') return;
+  var send = function(e) {
     try {
       window.mygo.call('capatazui.SetModifierHeld', mac ? !!e.metaKey : !!e.ctrlKey);
     } catch (err) {}
   };
-  window.addEventListener('keydown', sync, true);
-  window.addEventListener('keyup', sync, true);
+  window.addEventListener('keydown', function(e) {
+    if (e.key === 'Meta' || e.key === 'Control') send(e);
+  }, true);
+  window.addEventListener('keyup', send, true);
+  window.addEventListener('mousedown', send, true);
   window.addEventListener('blur', function() {
     try { window.mygo.call('capatazui.SetModifierHeld', false); } catch (err) {}
   }, true);

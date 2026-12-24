@@ -37,29 +37,31 @@ type serviceEntry struct {
 }
 
 type spikeApp struct {
-	win         *mygo.Window
-	tray        *mygo.Tray
-	bridge      *mods.Bridge
-	appCfg      services.AppConfig
-	entries     []*serviceEntry
-	railEntries *ui.Signal[[]*serviceEntry]
-	loaded      *ui.Signal[[]*serviceEntry]
-	activeID    *ui.Signal[string]
-	panelMode   *ui.Signal[panelMode]
-	panels      *panelState
-	userAgent   string
-	navigated   *ui.Signal[int]
-	status      *ui.Signal[string]
-	quitting    bool
-	mu          sync.Mutex
-	byID        map[string]*serviceEntry
-	adMu        sync.Mutex
-	adRules     []*mygo.ContentRules
-	adReady     chan struct{}
-	adOnce      sync.Once
-	adStatus    *ui.Signal[[]adListStatus]
-	adTimedOut  atomic.Bool
-	loading     map[string]bool
+	win          *mygo.Window
+	tray         *mygo.Tray
+	bridge       *mods.Bridge
+	appCfg       services.AppConfig
+	entries      []*serviceEntry
+	railEntries  *ui.Signal[[]*serviceEntry]
+	loaded       *ui.Signal[[]*serviceEntry]
+	activeID     *ui.Signal[string]
+	cmdHeld      *ui.Signal[bool]
+	menuServices []*mygo.MenuItem
+	panelMode    *ui.Signal[panelMode]
+	panels       *panelState
+	userAgent    string
+	navigated    *ui.Signal[int]
+	status       *ui.Signal[string]
+	quitting     bool
+	mu           sync.Mutex
+	byID         map[string]*serviceEntry
+	adMu         sync.Mutex
+	adRules      []*mygo.ContentRules
+	adReady      chan struct{}
+	adOnce       sync.Once
+	adStatus     *ui.Signal[[]adListStatus]
+	adTimedOut   atomic.Bool
+	loading      map[string]bool
 }
 
 func (a *spikeApp) newEntry(spec services.Spec) *serviceEntry {
@@ -167,6 +169,11 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		BackgroundThrottling: mygo.ThrottlingOn,
 		ContentRules:         a.contentRulesFor(e),
 	}
+	origin := serviceOrigin(url)
+	if origin != "" {
+		pageOpts.TrustedOrigins = []string{origin}
+	}
+	preload := quickSwitchPreload
 	var mod *mods.Mod
 	if !e.spec.ModDisabled {
 		var modErr error
@@ -175,18 +182,16 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 			log.Printf("service=%s event=mod_error err=%v", e.spec.ID, modErr)
 			a.status.Set(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
 		}
-		if mod != nil {
-			if origin := serviceOrigin(url); origin != "" {
-				if preload := mod.BuildPreloadScript(); preload != "" {
-					pageOpts.PreloadScript = preload
-					pageOpts.TrustedOrigins = []string{origin}
-					if a.bridge != nil {
-						a.bridge.RegisterToken(e.spec.ID, mod.Token(), mod)
-					}
+		if mod != nil && origin != "" {
+			if modPreload := mod.BuildPreloadScript(); modPreload != "" {
+				preload += "\n" + modPreload
+				if a.bridge != nil {
+					a.bridge.RegisterToken(e.spec.ID, mod.Token(), mod)
 				}
 			}
 		}
 	}
+	pageOpts.PreloadScript = preload
 
 	view, err := a.win.NewWebView(mygo.WebViewOptions{
 		URL:  url,
@@ -451,6 +456,11 @@ func (a *spikeApp) iconButton(e *serviceEntry) {
 						ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
 					})
 				})
+			ui.Show(func() bool { return a.cmdHeld.Get() && a.quickIndex(e) > 0 }, func() {
+				ui.Box().Style(quickBadgeSt).PassThrough(true).Children(func() {
+					ui.Text(func() string { return quickLabel(a.quickIndex(e)) }).Style(quickBadgeTextSt)
+				})
+			})
 			ui.Show(func() bool { return e.unread.Get() > 0 }, func() {
 				ui.Row().Style(smallBadgeSt).Children(func() {
 					ui.Textf("%d", e.unread).Style(smallBadgeTextSt)
@@ -509,6 +519,9 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 
 func (a *spikeApp) view() {
 	ui.Current().SetTheme(capatazTheme())
+	ui.Watch(func() bool { return ui.Current().Modifiers()&ui.Cmd != 0 }, func(v, _ bool) {
+		a.cmdHeld.Set(v)
+	})
 	bar := ui.Current().TitleBar()
 	ui.Row().Style(fillStyle).Children(func() {
 		a.sidebar(bar)
@@ -733,6 +746,7 @@ func main() {
 	}
 	mygo.Theme.SetSource(mygo.ThemeDark)
 	app := newSpikeApp(specs, appCfg)
+	mygo.BindAs("capatazui", &shortcutAPI{app: app})
 	if cfgDir, err := os.UserConfigDir(); err == nil {
 		app.bridge = mods.NewBridge(
 			mods.NewStore(filepath.Join(cfgDir, "Capataz", "secrets")),
@@ -779,6 +793,7 @@ func main() {
 		if !mygo.WebViewAvailable() {
 			log.Fatal("system webview is not available")
 		}
+		app.setupMenu()
 		app.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "Capataz",
 			Width:           1280,
@@ -797,6 +812,7 @@ func main() {
 				app.win.Hide()
 			}
 		})
+		app.win.OnBlur(func() { app.cmdHeld.Set(false) })
 		app.setupTray()
 		app.startAdBlock()
 

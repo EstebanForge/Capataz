@@ -311,6 +311,7 @@ func (a *spikeApp) saveAllSpecs(msg string) {
 	a.entries = append([]*serviceEntry(nil), list...)
 	a.mu.Unlock()
 	a.railEntries.Set(append([]*serviceEntry(nil), list...))
+	a.refreshMenuLabels()
 	a.status.Set(msg)
 }
 

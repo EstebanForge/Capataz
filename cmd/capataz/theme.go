@@ -146,6 +146,23 @@ var (
 		s.FontSize(10),
 		s.FontWeight(s.Bold),
 	)
+	quickBadgeSt = s.Of(
+		s.Position(s.Absolute),
+		s.Left(10),
+		s.Top(10),
+		s.Width(24),
+		s.Height(24),
+		s.Radius(9),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Background(s.RGB(255, 255, 255)),
+		s.Shadow(tileShadow),
+	)
+	quickBadgeTextSt = s.Of(
+		s.TextColor(s.RGB(0, 0, 0)),
+		s.FontSize(13),
+		s.FontWeight(s.Bold),
+	)
 	toolbarSt = s.Of(
 		s.Padding(8, 12),
 		s.Gap(6),

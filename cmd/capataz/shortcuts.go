@@ -19,6 +19,9 @@ const quickSwitchPreload = `(function() {
   };
   window.addEventListener('keydown', sync, true);
   window.addEventListener('keyup', sync, true);
+  window.addEventListener('blur', function() {
+    try { window.mygo.call('capatazui.SetModifierHeld', false); } catch (err) {}
+  }, true);
 })();
 `
 
@@ -80,6 +83,7 @@ func (a *spikeApp) selectQuick(n int) {
 	if n < 1 || n > len(list) {
 		return
 	}
+	a.cmdHeld.Set(false)
 	a.selectService(list[n-1])
 }
 

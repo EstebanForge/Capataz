@@ -7,36 +7,30 @@ import (
 	"github.com/EstebanForge/Capataz/internal/adblock"
 )
 
-type adListStatus = adblock.ListStatus
-
 type adblockController struct {
-	runtime *adblock.Runtime
-	status  *ui.Signal[[]adListStatus]
+	*adblock.Runtime
+	status *ui.Signal[[]adblock.ListStatus]
 }
 
 func newAdblockController() *adblockController {
 	return &adblockController{
-		runtime: adblock.NewRuntime(adblock.RuntimeOptions{}),
-		status:  ui.NewSignalFunc[[]adListStatus](nil, nil),
+		Runtime: adblock.NewRuntime(adblock.RuntimeOptions{}),
+		status:  ui.NewSignalFunc[[]adblock.ListStatus](nil, nil),
 	}
 }
-
-func (c *adblockController) ReadyChan() chan struct{} { return c.runtime.ReadyChan() }
-
-func (c *adblockController) MarkTimedOut(ready chan struct{}) { c.runtime.MarkTimedOut(ready) }
 
 func (c *adblockController) Pending(e *serviceEntry, globalEnabled bool) bool {
 	if e == nil || !e.spec.EffectiveAdBlock(globalEnabled) {
 		return false
 	}
-	return c.runtime.Pending()
+	return c.Runtime.Pending()
 }
 
 func (c *adblockController) ContentRulesFor(e *serviceEntry, globalEnabled bool) []*mygo.ContentRules {
 	if e == nil || !e.spec.EffectiveAdBlock(globalEnabled) {
 		return nil
 	}
-	return c.runtime.Rules()
+	return c.Runtime.Rules()
 }
 
 func (a *capatazApp) adBlockNeeded() bool {
@@ -51,26 +45,20 @@ func (a *capatazApp) adBlockNeeded() bool {
 // startAdBlock fetches, converts, and compiles filter lists off the main
 // thread at startup.
 func (a *capatazApp) startAdBlock() {
-	a.reloadAdBlock(false)
+	a.reloadAdBlock()
 }
 
 // reloadAdBlock cancels any in-flight list preparation, recompiles the active
 // filter lists off the main thread, and applies them to loaded Services.
-func (a *capatazApp) reloadAdBlock(applyExisting bool) {
+func (a *capatazApp) reloadAdBlock() {
 	c := a.adblock
 	disabledIDs := append([]string(nil), a.appCfg.AdBlockDisabledLists...)
-	c.runtime.Reload(a.adBlockNeeded(), disabledIDs, applyExisting, adblock.ReloadCallbacks{
+	c.Runtime.Reload(a.adBlockNeeded(), disabledIDs, adblock.ReloadCallbacks{
 		OnStatus: func(statuses []adblock.ListStatus) {
-			if statuses == nil {
-				c.status.Set(nil)
-				return
-			}
-			out := make([]adListStatus, len(statuses))
-			copy(out, statuses)
-			c.status.Set(out)
+			c.status.Set(statuses)
 		},
-		OnApplied: func(reload bool) {
-			a.applyAdBlockToPages(reload)
+		OnApplied: func() {
+			a.applyAdBlockToPages(true)
 		},
 	})
 }
@@ -95,7 +83,7 @@ func (a *capatazApp) applyAdBlockToPages(reload bool) {
 
 func (a *capatazApp) applyAdblockChange(recompile bool) {
 	if recompile {
-		a.reloadAdBlock(true)
+		a.reloadAdBlock()
 		return
 	}
 	a.applyAdBlockToPages(false)

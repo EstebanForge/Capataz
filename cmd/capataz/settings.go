@@ -25,16 +25,15 @@ type settingsForm struct {
 	idleSuspend   *ui.Signal[string]
 	adBlock       *ui.Signal[bool]
 	adListEnabled map[string]*ui.Signal[bool]
-	adBlockGlobal bool
 }
 
 func newSettingsForm(cfg services.AppConfig) *settingsForm {
 	f := &settingsForm{
-		closeToTray:   ui.NewSignal(cfg.CloseToTray),
-		userAgent:     ui.NewSignal(cfg.UserAgent),
-		globalMods:    ui.NewSignal(strings.Join(cfg.GlobalMods, ", ")),
-		idleSuspend:   ui.NewSignal(strconv.Itoa(cfg.IdleSuspendMinutes)),
-		adBlock:       ui.NewSignal(cfg.AdBlockEnabled()),
+		closeToTray:   ui.NewSignal(false),
+		userAgent:     ui.NewSignal(""),
+		globalMods:    ui.NewSignal(""),
+		idleSuspend:   ui.NewSignal(""),
+		adBlock:       ui.NewSignal(true),
 		adListEnabled: make(map[string]*ui.Signal[bool]),
 	}
 	for _, src := range adblock.DefaultSources() {
@@ -50,7 +49,6 @@ func (f *settingsForm) Load(cfg services.AppConfig) {
 	f.globalMods.Set(strings.Join(cfg.GlobalMods, ", "))
 	f.idleSuspend.Set(strconv.Itoa(cfg.IdleSuspendMinutes))
 	f.adBlock.Set(cfg.AdBlockEnabled())
-	f.adBlockGlobal = cfg.AdBlockEnabled()
 	disabled := make(map[string]bool, len(cfg.AdBlockDisabledLists))
 	for _, id := range cfg.AdBlockDisabledLists {
 		disabled[id] = true
@@ -62,17 +60,13 @@ func (f *settingsForm) Load(cfg services.AppConfig) {
 	}
 }
 
-func (f *settingsForm) SetGlobalAdBlock(enabled bool) {
-	f.adBlockGlobal = enabled
-}
-
 func (f *settingsForm) Config() (services.AppConfig, error) {
 	idleRaw := strings.TrimSpace(f.idleSuspend.Peek())
 	idleMins := 0
 	if idleRaw != "" {
 		n, err := strconv.Atoi(idleRaw)
 		if err != nil || n < 0 || n > services.MaxIdleSuspendMinutes {
-			return services.AppConfig{}, fmt.Errorf("auto-hibernate minutes must be 0..10080")
+			return services.AppConfig{}, fmt.Errorf("auto-hibernate minutes must be 0..%d", services.MaxIdleSuspendMinutes)
 		}
 		idleMins = n
 	}
@@ -93,7 +87,7 @@ func (f *settingsForm) Config() (services.AppConfig, error) {
 	}, nil
 }
 
-func (f *settingsForm) Diff(old, next services.AppConfig) settingsEffects {
+func settingsDiff(old, next services.AppConfig) settingsEffects {
 	return settingsEffects{
 		ReloadServices: !slices.Equal(old.GlobalMods, next.GlobalMods) || old.EffectiveUserAgent() != next.EffectiveUserAgent(),
 		AdblockChanged: old.AdBlockEnabled() != next.AdBlockEnabled() || !slices.Equal(old.AdBlockDisabledLists, next.AdBlockDisabledLists),

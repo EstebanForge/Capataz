@@ -61,27 +61,26 @@ func TestSettingsFormRejectsBadIdleMinutes(t *testing.T) {
 
 func TestSettingsFormDiff(t *testing.T) {
 	base := services.AppConfig{UserAgent: "UA", GlobalMods: []string{"a"}, AdBlock: boolPtrTest(true)}
-	form := newSettingsForm(base)
 
-	if eff := form.Diff(base, base); eff.ReloadServices || eff.AdblockChanged {
+	if eff := settingsDiff(base, base); eff.ReloadServices || eff.AdblockChanged {
 		t.Fatalf("identical config effects = %+v", eff)
 	}
 
 	ua := base
 	ua.UserAgent = "OtherUA"
-	if eff := form.Diff(base, ua); !eff.ReloadServices || eff.AdblockChanged {
+	if eff := settingsDiff(base, ua); !eff.ReloadServices || eff.AdblockChanged {
 		t.Fatalf("UA change effects = %+v", eff)
 	}
 
 	ad := base
 	ad.AdBlock = boolPtrTest(false)
-	if eff := form.Diff(base, ad); eff.ReloadServices || !eff.AdblockChanged {
+	if eff := settingsDiff(base, ad); eff.ReloadServices || !eff.AdblockChanged {
 		t.Fatalf("adblock change effects = %+v", eff)
 	}
 
 	lists := base
 	lists.AdBlockDisabledLists = []string{"easylist"}
-	if eff := form.Diff(base, lists); !eff.AdblockChanged {
+	if eff := settingsDiff(base, lists); !eff.AdblockChanged {
 		t.Fatalf("list change effects = %+v", eff)
 	}
 }
@@ -92,5 +91,25 @@ func TestSettingsFormLoadResets(t *testing.T) {
 	form.Load(services.AppConfig{UserAgent: "C", IdleSuspendMinutes: 45})
 	if form.userAgent.Peek() != "C" || form.idleSuspend.Peek() != "45" {
 		t.Fatalf("Load did not reset form: ua=%q idle=%q", form.userAgent.Peek(), form.idleSuspend.Peek())
+	}
+}
+
+func TestSettingsDiffGlobalModsOnly(t *testing.T) {
+	base := services.AppConfig{GlobalMods: []string{"a"}}
+	next := base
+	next.GlobalMods = []string{"a", "b"}
+	eff := settingsDiff(base, next)
+	if !eff.ReloadServices || eff.AdblockChanged {
+		t.Fatalf("GlobalMods-only effects = %+v", eff)
+	}
+}
+
+func TestSettingsDiffNoEffectFields(t *testing.T) {
+	base := services.AppConfig{CloseToTray: false, IdleSuspendMinutes: 0}
+	next := base
+	next.CloseToTray = true
+	next.IdleSuspendMinutes = 60
+	if eff := settingsDiff(base, next); eff.ReloadServices || eff.AdblockChanged {
+		t.Fatalf("no-effect fields changed effects = %+v", eff)
 	}
 }

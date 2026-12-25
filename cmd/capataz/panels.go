@@ -215,12 +215,12 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList func
 		settings:          newSettingsForm(cfg),
 	}
 	if len(entries) > 0 {
-		ps.loadEntry(entries[0])
+		ps.loadEntry(entries[0], cfg.AdBlockEnabled())
 	}
 	return ps
 }
 
-func (ps *panelState) loadEntry(e *serviceEntry) {
+func (ps *panelState) loadEntry(e *serviceEntry, globalAdBlock bool) {
 	if e == nil {
 		return
 	}
@@ -231,7 +231,7 @@ func (ps *panelState) loadEntry(e *serviceEntry) {
 	ps.editHosts.Set(strings.Join(e.spec.InAppHosts, ", "))
 	ps.editEnabled.Set(!e.spec.Disabled)
 	ps.editModEnabled.Set(!e.spec.ModDisabled)
-	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(ps.settings.adBlockGlobal))
+	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(globalAdBlock))
 	for _, sig := range ps.editOpts {
 		sig.Set("")
 	}
@@ -361,7 +361,7 @@ func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
 
 func (a *capatazApp) openServices() {
 	if e := a.selectedPanelEntry(); e != nil {
-		a.panels.loadEntry(e)
+		a.panels.loadEntry(e, a.appCfg.AdBlockEnabled())
 	}
 	a.panelMode.Set(panelServices)
 	a.status.Set("Services & Mods")
@@ -470,7 +470,7 @@ func (a *capatazApp) confirmAddService() {
 		log.Printf("services save: %v", err)
 		return
 	}
-	a.panels.loadEntry(entry)
+	a.panels.loadEntry(entry, a.appCfg.AdBlockEnabled())
 	a.panels.addOpen.Set(false)
 	a.refreshMenuLabels()
 	a.status.Set("Added " + spec.Name + " (saved to services.json)")
@@ -494,7 +494,7 @@ func (a *capatazApp) confirmRemoveService() {
 	a.panels.removeDeleteData.Set(false)
 	next := a.runtime.Snapshot()
 	if len(next) > 0 {
-		a.panels.loadEntry(next[0])
+		a.panels.loadEntry(next[0], a.appCfg.AdBlockEnabled())
 	} else {
 		a.panels.selectedID.Set("")
 	}
@@ -542,7 +542,7 @@ func (a *capatazApp) servicesPanel() {
 					}
 					return panelRowSt
 				})).OnClick(func() {
-					a.panels.loadEntry(e)
+					a.panels.loadEntry(e, a.appCfg.AdBlockEnabled())
 				}).Children(func() {
 					ui.Box().Style(miniTileSt).Children(func() {
 						ui.Show(func() bool { return e.icon.Get() != nil }, func() {
@@ -855,20 +855,19 @@ func (a *capatazApp) settingsPanel() {
 					a.status.Set("Save failed: " + err.Error())
 					return
 				}
-				eff := a.panels.settings.Diff(a.appCfg, cfg)
+				eff := settingsDiff(a.appCfg, cfg)
 				a.appCfg = cfg
-				a.panels.settings.SetGlobalAdBlock(cfg.AdBlockEnabled())
 				a.userAgent = cfg.EffectiveUserAgent()
 				switch {
 				case eff.ReloadServices && eff.AdblockChanged:
-					a.reloadAdBlock(false)
+					a.reloadAdBlock()
 					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloading services and ad blocking")
 				case eff.ReloadServices:
 					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloaded services")
 				case eff.AdblockChanged:
-					a.reloadAdBlock(true)
+					a.reloadAdBlock()
 					a.status.Set("Saved config.json and reloading ad blocking")
 				default:
 					a.status.Set("Saved config.json")

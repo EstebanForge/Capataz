@@ -3,8 +3,11 @@ package adblock
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +26,22 @@ func (f *fakeCompiler) Compile(id, data string) ([]*mygo.ContentRules, error) {
 	reject := f.reject
 	f.mu.Unlock()
 	if reject != "" && strings.Contains(data, reject) {
+		return nil, errors.New("rejected")
+	}
+	return nil, nil
+}
+
+type blockingCompiler struct {
+	mu      sync.Mutex
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (f *blockingCompiler) Compile(id, data string) ([]*mygo.ContentRules, error) {
+	if strings.Contains(data, `"bad"`) {
+		f.once.Do(func() { close(f.entered) })
+		<-f.release
 		return nil, errors.New("rejected")
 	}
 	return nil, nil
@@ -78,42 +97,156 @@ func TestCompileChunkBisectsAndKeepsGoodRules(t *testing.T) {
 func TestRuntimeReloadSupersedesPrevious(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
-	var calls int
-	var mu sync.Mutex
+	var calls atomic.Int32
 	prepare := func(ctx context.Context, dir string, sources []Source) ([]CompiledList, error) {
-		mu.Lock()
-		calls++
-		n := calls
-		mu.Unlock()
+		n := calls.Add(1)
 		if n == 1 {
 			close(started)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
+			<-release
+			return []CompiledList{{ID: "first", Name: "First", Rules: []string{"[]"}}}, nil
 		}
-		return []CompiledList{{ID: "easylist", Name: "EasyList", Rules: []string{"[]"}}}, nil
+		return []CompiledList{{ID: "second", Name: "Second", Rules: []string{"[]"}}}, nil
 	}
 	statusCh := make(chan []ListStatus, 2)
+	var applied atomic.Int32
 	r := NewRuntime(RuntimeOptions{
 		Compiler: &fakeCompiler{},
+		Sources:  []Source{{ID: "first", Name: "First"}, {ID: "second", Name: "Second"}},
+		Dir:      t.TempDir(),
+		Prepare:  prepare,
+		Run:      func(fn func()) { fn() },
+	})
+	cb := ReloadCallbacks{
+		OnStatus:  func(s []ListStatus) { statusCh <- s },
+		OnApplied: func() { applied.Add(1) },
+	}
+	r.Reload(true, nil, cb)
+	<-started
+	r.Reload(true, nil, cb)
+	select {
+	case statuses := <-statusCh:
+		if len(statuses) != 2 || statuses[0].Ready || !statuses[1].Ready {
+			t.Fatalf("statuses = %+v, want only second ready", statuses)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second reload did not publish status")
+	}
+	close(release)
+	select {
+	case extra := <-statusCh:
+		t.Fatalf("stale generation published status: %+v", extra)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if got := applied.Load(); got != 1 {
+		t.Fatalf("OnApplied calls = %d, want 1", got)
+	}
+}
+
+func TestRuntimeReloadPersistsPrunedChunk(t *testing.T) {
+	dir := t.TempDir()
+	statusCh := make(chan []ListStatus, 1)
+	prepare := func(ctx context.Context, dir string, sources []Source) ([]CompiledList, error) {
+		return []CompiledList{{ID: "easylist", Name: "EasyList", Rules: []string{`[{"good":1},{"bad":2}]`}}}, nil
+	}
+	r := NewRuntime(RuntimeOptions{
+		Compiler: &fakeCompiler{reject: `"bad"`},
 		Sources:  []Source{{ID: "easylist", Name: "EasyList"}},
+		Dir:      dir,
+		Prepare:  prepare,
+		Run:      func(fn func()) { fn() },
+	})
+	r.Reload(true, nil, ReloadCallbacks{OnStatus: func(s []ListStatus) { statusCh <- s }})
+	select {
+	case <-statusCh:
+	case <-time.After(time.Second):
+		t.Fatal("reload did not publish status")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "easylist-0.json"))
+	if err != nil {
+		t.Fatalf("pruned chunk not saved: %v", err)
+	}
+	if !strings.Contains(string(data), `"good"`) || strings.Contains(string(data), `"bad"`) {
+		t.Fatalf("saved chunk = %s, want good rule only", data)
+	}
+}
+
+func TestRuntimeStaleGenerationDoesNotSaveChunk(t *testing.T) {
+	dir := t.TempDir()
+	compiler := &blockingCompiler{entered: make(chan struct{}), release: make(chan struct{})}
+	var calls atomic.Int32
+	statusCh := make(chan []ListStatus, 2)
+	prepare := func(ctx context.Context, dir string, sources []Source) ([]CompiledList, error) {
+		if calls.Add(1) == 1 {
+			return []CompiledList{{ID: "easylist", Name: "EasyList", Rules: []string{`[{"good":1},{"bad":2}]`}}}, nil
+		}
+		return []CompiledList{{ID: "easylist", Name: "EasyList", Rules: []string{`[{"good":9}]`}}}, nil
+	}
+	r := NewRuntime(RuntimeOptions{
+		Compiler: compiler,
+		Sources:  []Source{{ID: "easylist", Name: "EasyList"}},
+		Dir:      dir,
 		Prepare:  prepare,
 		Run:      func(fn func()) { fn() },
 	})
 	cb := ReloadCallbacks{OnStatus: func(s []ListStatus) { statusCh <- s }}
-	r.Reload(true, nil, false, cb)
-	<-started
-	r.Reload(true, nil, false, cb)
-	close(release)
+	r.Reload(true, nil, cb)
+	<-compiler.entered
+	r.Reload(true, nil, cb)
 	select {
-	case statuses := <-statusCh:
-		if len(statuses) != 1 || !statuses[0].Ready {
-			t.Fatalf("statuses = %+v, want ready easylist", statuses)
-		}
+	case <-statusCh:
 	case <-time.After(time.Second):
 		t.Fatal("second reload did not publish status")
+	}
+	close(compiler.release)
+	time.Sleep(50 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(dir, "easylist-0.json")); !os.IsNotExist(err) {
+		t.Fatalf("stale generation wrote chunk: %v", err)
+	}
+}
+
+func TestRuntimeReloadNotNeeded(t *testing.T) {
+	var statuses []ListStatus
+	applied := 0
+	r := NewRuntime(RuntimeOptions{Run: func(fn func()) { fn() }})
+	r.Reload(false, nil, ReloadCallbacks{
+		OnStatus:  func(s []ListStatus) { statuses = s },
+		OnApplied: func() { applied++ },
+	})
+	if statuses != nil || applied != 1 {
+		t.Fatalf("not-needed: statuses=%v applied=%d", statuses, applied)
+	}
+	select {
+	case <-r.ReadyChan():
+	default:
+		t.Fatal("ready channel not closed")
+	}
+	if rules := r.Rules(); rules != nil {
+		t.Fatalf("rules = %v, want nil", rules)
+	}
+}
+
+func TestRuntimeReloadNoLists(t *testing.T) {
+	statusCh := make(chan []ListStatus, 1)
+	var applied atomic.Int32
+	r := NewRuntime(RuntimeOptions{
+		Sources: []Source{{ID: "easylist", Name: "EasyList"}},
+		Dir:     t.TempDir(),
+		Run:     func(fn func()) { fn() },
+	})
+	r.Reload(true, []string{"easylist"}, ReloadCallbacks{
+		OnStatus:  func(s []ListStatus) { statusCh <- s },
+		OnApplied: func() { applied.Add(1) },
+	})
+	select {
+	case statuses := <-statusCh:
+		if statuses != nil {
+			t.Fatalf("statuses = %+v, want nil", statuses)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no_lists did not publish status")
+	}
+	if applied.Load() != 1 {
+		t.Fatalf("OnApplied = %d, want 1", applied.Load())
 	}
 }
 
@@ -126,11 +259,12 @@ func TestRuntimeReloadPublishesPartialOnDeadline(t *testing.T) {
 	r := NewRuntime(RuntimeOptions{
 		Compiler: &fakeCompiler{},
 		Sources:  []Source{{ID: "easylist", Name: "EasyList"}},
+		Dir:      t.TempDir(),
 		Timeout:  20 * time.Millisecond,
 		Prepare:  prepare,
 		Run:      func(fn func()) { fn() },
 	})
-	r.Reload(true, nil, false, ReloadCallbacks{OnStatus: func(s []ListStatus) { statusCh <- s }})
+	r.Reload(true, nil, ReloadCallbacks{OnStatus: func(s []ListStatus) { statusCh <- s }})
 	select {
 	case statuses := <-statusCh:
 		if len(statuses) != 1 || !statuses[0].Ready {

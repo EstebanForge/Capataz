@@ -42,7 +42,7 @@ type ListStatus struct {
 
 type ReloadCallbacks struct {
 	OnStatus  func([]ListStatus)
-	OnApplied func(reload bool)
+	OnApplied func()
 }
 
 type RuntimeOptions struct {
@@ -121,7 +121,7 @@ func (r *Runtime) Rules() []*mygo.ContentRules {
 
 // Reload cancels any in-flight preparation, starts a new generation, and
 // reports status/application through callbacks. needed=false clears the rules.
-func (r *Runtime) Reload(needed bool, disabledIDs []string, applyExisting bool, cb ReloadCallbacks) {
+func (r *Runtime) Reload(needed bool, disabledIDs []string, cb ReloadCallbacks) {
 	r.mu.Lock()
 	if r.cancel != nil {
 		r.cancel()
@@ -141,8 +141,8 @@ func (r *Runtime) Reload(needed bool, disabledIDs []string, applyExisting bool, 
 			if cb.OnStatus != nil {
 				cb.OnStatus(nil)
 			}
-			if applyExisting && cb.OnApplied != nil {
-				cb.OnApplied(true)
+			if cb.OnApplied != nil {
+				cb.OnApplied()
 			}
 		})
 		return
@@ -181,8 +181,8 @@ func (r *Runtime) Reload(needed bool, disabledIDs []string, applyExisting bool, 
 				if cb.OnStatus != nil {
 					cb.OnStatus(nil)
 				}
-				if applyExisting && cb.OnApplied != nil {
-					cb.OnApplied(true)
+				if cb.OnApplied != nil {
+					cb.OnApplied()
 				}
 			})
 			return
@@ -250,7 +250,7 @@ func (r *Runtime) Reload(needed bool, disabledIDs []string, applyExisting bool, 
 				cb.OnStatus(statuses)
 			}
 			if cb.OnApplied != nil {
-				cb.OnApplied(true)
+				cb.OnApplied()
 			}
 		})
 	}()
@@ -263,11 +263,7 @@ func (r *Runtime) current(gen uint64) bool {
 }
 
 func (r *Runtime) run(fn func()) {
-	if r.opts.Run != nil {
-		r.opts.Run(fn)
-		return
-	}
-	fn()
+	r.opts.Run(fn)
 }
 
 func (r *Runtime) cacheDir() string {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EstebanForge/Capataz/internal/adblock"
 	"github.com/EstebanForge/Capataz/internal/services"
 )
 
@@ -68,7 +69,7 @@ func TestServiceDetailPaneFollowsSelection(t *testing.T) {
 	mustShow(t, tt.Texts(), "Session: svc-alpha")
 	mustNotShow(t, tt.Texts(), "Session: svc-beta")
 
-	app.panels.loadEntry(app.panels.svcList()[1])
+	app.panels.loadEntry(app.panels.svcList()[1], true)
 	tt.Advance(100 * time.Millisecond)
 
 	texts := tt.Texts()
@@ -84,7 +85,7 @@ func TestAdBlockStatusTextFollowsSignal(t *testing.T) {
 
 	mustShow(t, tt.Texts(), "Not loaded yet")
 
-	app.adblock.status.Set([]adListStatus{
+	app.adblock.status.Set([]adblock.ListStatus{
 		{ID: "easylist", Name: "EasyList", Kept: 41, Dropped: 7, Ready: true},
 	})
 	tt.Advance(100 * time.Millisecond)
@@ -468,7 +469,7 @@ func TestHideOrRemoveActiveSwitchesToNextEnabled(t *testing.T) {
 	)
 	app.runtime.SetActiveID("gmail")
 	app.panelMode.Set(panelServices)
-	app.panels.loadEntry(app.runtime.ByID("gmail"))
+	app.panels.loadEntry(app.runtime.ByID("gmail"), true)
 	app.panels.editEnabled.Set(false)
 	app.saveSelectedService()
 

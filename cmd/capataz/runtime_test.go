@@ -3,6 +3,7 @@ package main
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -109,14 +110,25 @@ func TestRuntimeEnsureLoadedUsesViewSeam(t *testing.T) {
 }
 
 func TestPermissionGranted(t *testing.T) {
-	if !permissionGranted([]mygo.Permission{mygo.PermissionCamera}) {
-		t.Fatal("camera should be granted")
+	spec := services.Spec{ID: "mail", URL: "https://mail.example.com/", InAppHosts: []string{"accounts.example.com"}}
+	if !permissionGranted(spec, "https://mail.example.com", []mygo.Permission{mygo.PermissionCamera}) {
+		t.Fatal("camera should be granted on service origin")
 	}
-	if !permissionGranted([]mygo.Permission{mygo.PermissionMicrophone, mygo.PermissionNotifications}) {
-		t.Fatal("microphone and notifications should be granted")
+	if !permissionGranted(spec, "https://accounts.example.com", []mygo.Permission{mygo.PermissionMicrophone, mygo.PermissionNotifications}) {
+		t.Fatal("microphone and notifications should be granted on in-app host")
 	}
-	if permissionGranted([]mygo.Permission{mygo.PermissionGeolocation}) {
+	if permissionGranted(spec, "https://mail.example.com", []mygo.Permission{mygo.PermissionGeolocation}) {
 		t.Fatal("geolocation should not be granted")
+	}
+	if permissionGranted(spec, "https://evil.example", []mygo.Permission{mygo.PermissionCamera}) {
+		t.Fatal("camera must not be granted to an external origin")
+	}
+	if permissionGranted(spec, "https://mail.example.com:8443", []mygo.Permission{mygo.PermissionCamera}) {
+		t.Fatal("camera must not be granted to another port")
+	}
+	insecure := services.Spec{ID: "lan", URL: "http://192.168.1.10:8065/"}
+	if permissionGranted(insecure, "http://192.168.1.10:8065", []mygo.Permission{mygo.PermissionCamera}) {
+		t.Fatal("camera must not be granted to a plain HTTP LAN origin")
 	}
 }
 
@@ -229,5 +241,158 @@ func TestActivateSyncsHiddenServiceAfterWindowResize(t *testing.T) {
 	rt.Activate(a)
 	if syncs != 1 {
 		t.Fatalf("second switch without new resize should not sync again, got %d", syncs)
+	}
+}
+
+func TestHandleWillNavigatePreventsExternalAndDedupes(t *testing.T) {
+	var mu sync.Mutex
+	var external []string
+	now := time.Unix(1000, 0)
+	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{
+		OpenExternal: func(target string) {
+			mu.Lock()
+			external = append(external, target)
+			mu.Unlock()
+		},
+		Now: func() time.Time { return now },
+	})
+	entry := rt.ByID("a")
+	ev := &mygo.NavigateEvent{URL: "https://external.example/", UserInitiated: true}
+	rt.handleWillNavigate(entry, nil, ev, "https://a.example.com/", false, false)
+	if !ev.DefaultPrevented() {
+		t.Fatal("external user navigation was not prevented")
+	}
+	rt.handleWillNavigate(entry, nil, &mygo.NavigateEvent{URL: "https://external.example/", UserInitiated: true}, "https://a.example.com/", false, false)
+	deadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		n := len(external)
+		mu.Unlock()
+		if n > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond)
+	mu.Lock()
+	got := append([]string(nil), external...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "https://external.example/" {
+		t.Fatalf("external opens = %v, want one deduped open", got)
+	}
+	allowed := &mygo.NavigateEvent{URL: "https://a.example.com/settings", UserInitiated: true}
+	rt.handleWillNavigate(entry, nil, allowed, "https://a.example.com/", false, false)
+	if allowed.DefaultPrevented() {
+		t.Fatal("in-app navigation was prevented")
+	}
+}
+
+func TestRuntimeDoesNotLoadWaitingServiceAfterCanLoadFalse(t *testing.T) {
+	ready := make(chan struct{})
+	gate := &fakeAdblockGate{pending: true, ready: ready}
+	factory := &fakeViewFactory{}
+	done := make(chan struct{}, 1)
+	canLoad := true
+	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{
+		Views:     factory,
+		Adblock:   gate,
+		RunOnMain: func(fn func()) { fn(); done <- struct{}{} },
+		CanLoad:   func() bool { return canLoad },
+	})
+	entry := rt.ByID("a")
+	rt.EnsureLoaded(entry)
+	canLoad = false
+	gate.SetPending(false)
+	close(ready)
+	<-done
+	if factory.Calls() != 0 {
+		t.Fatalf("service loaded during teardown: calls=%d", factory.Calls())
+	}
+}
+
+func TestPopupWindowOptionsUseServiceUAAndSession(t *testing.T) {
+	spec := services.Spec{ID: "mail", Name: "Mail", URL: "https://mail.example.com/", UserAgent: "Own/2.0"}
+	rt := newServiceRuntime([]services.Spec{spec}, runtimeDeps{
+		UserAgent: func() string { return "Default/1.0" },
+	})
+	entry := rt.ByID("mail")
+	opts := rt.popupWindowOptions(entry, 500, 700)
+	if opts == nil || opts.Page.UserAgent != "Own/2.0" {
+		t.Fatalf("popup user agent = %q, want Own/2.0", opts.Page.UserAgent)
+	}
+	if opts.Page.Session != entry.session {
+		t.Fatal("popup did not inherit the service session")
+	}
+}
+
+func TestIdleDelay(t *testing.T) {
+	now := time.Unix(1000, 0)
+	if got := idleDelay(now, now.Add(5*time.Minute)); got != 5*time.Minute {
+		t.Fatalf("idleDelay future = %v, want 5m", got)
+	}
+	if got := idleDelay(now, now.Add(-5*time.Minute)); got != 0 {
+		t.Fatalf("idleDelay past = %v, want 0", got)
+	}
+}
+
+func TestIdleCandidatesSkipPendingAndFailed(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "active", Name: "Active", URL: "https://active.example.com/"},
+		services.Spec{ID: "pending", Name: "Pending", URL: "https://pending.example.com/"},
+		services.Spec{ID: "failed", Name: "Failed", URL: "https://failed.example.com/"},
+		services.Spec{ID: "ready", Name: "Ready", URL: "https://ready.example.com/"},
+	)
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	dummy := fakeServiceView{}
+	for _, id := range []string{"active", "pending", "failed", "ready"} {
+		e := app.runtime.ByID(id)
+		app.runtime.setView(e, dummy)
+		e.applyLifecycle(eventWebViewCreated)
+		app.runtime.TouchActivity(e, now.Add(-60*time.Minute))
+	}
+	pending := app.runtime.ByID("pending")
+	failed := app.runtime.ByID("failed")
+	app.runtime.mu.Lock()
+	pending.suspendPending = true
+	failed.suspendFailed = true
+	app.runtime.mu.Unlock()
+	got := app.runtime.IdleSuspendCandidates(now, 30)
+	if len(got) != 1 || got[0].spec.ID != "ready" {
+		t.Fatalf("idle candidates = %v, want only ready", got)
+	}
+}
+
+func TestStopIdleTimerBlocksReschedule(t *testing.T) {
+	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{
+		IdleSuspendMins: func() int { return 30 },
+	})
+	entry := rt.ByID("a")
+	rt.setView(entry, fakeServiceView{})
+	entry.applyLifecycle(eventWebViewCreated)
+	rt.StopIdleTimer()
+	rt.TouchActivity(entry, time.Now().Add(-time.Hour))
+	rt.RescheduleIdle()
+	rt.mu.Lock()
+	timer := rt.idleTimer
+	rt.mu.Unlock()
+	if timer != nil {
+		t.Fatal("idle timer armed after StopIdleTimer")
+	}
+}
+
+func TestDecideNavigationAuthChainSameOrigin(t *testing.T) {
+	spec := services.Spec{ID: "app", URL: "https://app.example.com/"}
+	req := navigationRequest{
+		URL:           "https://adfs.corp.example/adfs/ls/",
+		CurrentURL:    "https://adfs.corp.example/adfs/ls/",
+		UserInitiated: true,
+		AuthChain:     true,
+	}
+	if got := decideNavigation(spec, nil, req); got != navAllow {
+		t.Fatalf("same-origin auth chain navigation = %s, want allow", got)
+	}
+	req.URL = "https://other.example/"
+	if got := decideNavigation(spec, nil, req); got != navOpenExternal {
+		t.Fatalf("unrelated auth chain navigation = %s, want open_external", got)
 	}
 }

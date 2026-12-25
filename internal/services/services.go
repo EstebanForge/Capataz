@@ -35,15 +35,20 @@ func (s Spec) EffectiveAdBlock(global bool) bool {
 // webview instead of opening in the default OS browser.
 func (s Spec) InAppAllowed(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Scheme != "https" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
 	if host == "" {
 		return false
 	}
-	if svcURL, err := url.Parse(s.ResolvedURL()); err == nil && strings.ToLower(svcURL.Hostname()) == host {
-		return true
+	if svcURL, err := url.Parse(s.ResolvedURL()); err == nil && strings.EqualFold(svcURL.Hostname(), host) {
+		if u.Scheme == svcURL.Scheme || (svcURL.Scheme == "http" && u.Scheme == "https") {
+			return true
+		}
+	}
+	if u.Scheme != "https" {
+		return false
 	}
 	for _, h := range s.InAppHosts {
 		h = strings.ToLower(strings.TrimSpace(h))
@@ -55,6 +60,49 @@ func (s Spec) InAppAllowed(rawURL string) bool {
 		}
 	}
 	return false
+}
+
+// OriginAllowed reports whether rawURL is the Service's own origin (scheme,
+// host and effective port) or an explicitly configured HTTPS in-app host.
+func (s Spec) OriginAllowed(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return false
+	}
+	if svcURL, err := url.Parse(s.ResolvedURL()); err == nil &&
+		u.Scheme == svcURL.Scheme && effectiveHostPort(u) == effectiveHostPort(svcURL) {
+		return true
+	}
+	if u.Scheme != "https" {
+		return false
+	}
+	for _, h := range s.InAppHosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == host {
+			return true
+		}
+		if strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func effectiveHostPort(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		switch u.Scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return strings.ToLower(u.Hostname()) + ":" + port
 }
 
 // SessionName returns the persistent MyGo session identifier for this service.
@@ -114,9 +162,6 @@ const SafariMacUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Appl
 
 // MaxIdleSuspendMinutes caps auto-hibernate to 7 days to avoid duration overflow.
 const MaxIdleSuspendMinutes = 10080
-
-// LinuxWebKitUserAgent is the WebKitGTK-compatible user agent reported on Linux.
-const LinuxWebKitUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
 
 // DefaultUserAgent returns the platform-appropriate default user agent.
 func DefaultUserAgent() string {

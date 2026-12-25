@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -43,6 +42,8 @@ type serviceEntry struct {
 	lastActiveAt   time.Time
 	layoutGen      uint64
 	suspendPending bool
+	suspendFailed  bool
+	authChain      bool
 	lifecycle      serviceLifecycle
 }
 
@@ -60,24 +61,26 @@ func (e *serviceEntry) applyLifecycle(ev serviceLifecycleEvent) {
 }
 
 type capatazApp struct {
-	win          *mygo.Window
-	tray         *mygo.Tray
-	bridge       *mods.Bridge
-	appCfg       services.AppConfig
-	runtime      *serviceRuntime
-	catalog      *serviceCatalog
-	adblock      *adblockController
-	cmdHeld      *ui.Signal[bool]
-	menuServices []*mygo.MenuItem
-	aboutOpen    *ui.Signal[bool]
-	switcher     *switcherState
-	panelMode    *ui.Signal[panelMode]
-	panels       *panelState
-	userAgent    string
-	navigated    *ui.Signal[int]
-	status       *ui.Signal[string]
-	quitting     bool
-	iconLoader   func(*serviceEntry, services.Spec)
+	win             *mygo.Window
+	tray            *mygo.Tray
+	trayHost        *ui.Signal[trayHostState]
+	trayProbeCancel context.CancelFunc
+	bridge          *mods.Bridge
+	appCfg          services.AppConfig
+	runtime         *serviceRuntime
+	catalog         *serviceCatalog
+	adblock         *adblockController
+	cmdHeld         *ui.Signal[bool]
+	menuServices    []*mygo.MenuItem
+	aboutOpen       *ui.Signal[bool]
+	switcher        *switcherState
+	panelMode       *ui.Signal[panelMode]
+	panels          *panelState
+	userAgent       string
+	navigated       *ui.Signal[int]
+	status          *ui.Signal[string]
+	quitting        bool
+	iconLoader      func(*serviceEntry, services.Spec)
 }
 
 func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
@@ -90,6 +93,7 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		cmdHeld:   ui.NewSignal(false),
 		aboutOpen: ui.NewSignal(false),
 		status:    ui.NewSignal("Ready"),
+		trayHost:  ui.NewSignal(trayHostUnknown),
 	}
 	app.runtime = newServiceRuntime(specs, runtimeDeps{
 		Views:   windowViewFactory{win: func() *mygo.Window { return app.win }},
@@ -114,7 +118,7 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		},
 		OpenExternal: func(target string) { _ = mygo.Shell.OpenExternal(target) },
 		ParentWindow: func() *mygo.Window { return app.win },
-		CanLoad:      func() bool { return app.win != nil },
+		CanLoad:      func() bool { return app.win != nil && !app.quitting },
 		SyncHiddenResize: func(view serviceView) {
 			if mv, ok := view.(mygoView); ok {
 				syncHiddenWebViewResize(mv.WebView)
@@ -602,15 +606,22 @@ func main() {
 		app.status.Set("Config error: " + appCfgErr.Error())
 	}
 
-	stopMonitor := make(chan struct{})
-	var stopOnce sync.Once
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		app.quitting = true
+	})
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		app.stopTrayProbe()
+		app.runtime.StopIdleTimer()
 		app.adblock.Close()
 		if app.tray != nil {
 			app.tray.Destroy()
 		}
-		stopOnce.Do(func() { close(stopMonitor) })
+	})
+	mygo.App.OnMemoryWarning(func() {
+		app.runtime.LowMemory()
+	})
+	mygo.App.OnWindowCreated(func(w *mygo.Window) {
+		app.runtime.AttachPopup(w)
 	})
 
 	mygo.App.WhenReady(func() {
@@ -631,17 +642,22 @@ func main() {
 			Content:         ui.View(app.view),
 		})
 		app.win.OnClose(func(e *mygo.CloseEvent) {
-			if !app.quitting && app.appCfg.CloseToTray {
+			if shouldHideOnClose(app.quitting, app.appCfg.CloseToTray, app.tray != nil, app.trayHost.Peek()) {
 				e.PreventDefault()
 				app.win.Hide()
+				return
+			}
+			if !app.quitting && app.appCfg.CloseToTray {
+				log.Printf("tray event=close_to_tray_skipped reason=no_tray_host")
 			}
 		})
 		app.win.OnBlur(func() { app.cmdHeld.Set(false) })
+		app.win.OnFocus(func() { app.runtime.RefreshActiveRSS() })
 		app.win.OnResize(func() { app.runtime.NoteWindowResized() })
 		watchNativeModifier(app)
+		app.startTrayProbe()
 		app.setupTray()
 		app.startAdBlock()
-		app.runtime.StartResourceMonitor(stopMonitor)
 
 		for _, entry := range app.runtime.Snapshot() {
 			app.startLoadIcon(entry)

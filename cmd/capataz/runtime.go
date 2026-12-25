@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	neturl "net/url"
 	"runtime"
 	"sync"
 	"time"
@@ -61,6 +62,13 @@ type modBridge interface {
 	UnregisterPage(page *mygo.Page)
 }
 
+type popupContext struct {
+	entry     *serviceEntry
+	mod       *mods.Mod
+	url       string
+	authChain bool
+}
+
 type runtimeDeps struct {
 	Views            webViewFactory
 	Adblock          adblockGate
@@ -85,15 +93,20 @@ type runtimeDeps struct {
 // serviceRuntime is the deep module that owns Service state: entries, the
 // lifecycle FSM, view ownership, pending loads, suspend/resume, and activity.
 type serviceRuntime struct {
-	mu          sync.Mutex
-	entries     []*serviceEntry
-	byID        map[string]*serviceEntry
-	loading     map[*serviceEntry]bool
-	resizeGen   uint64
-	railEntries *ui.Signal[[]*serviceEntry]
-	loaded      *ui.Signal[[]*serviceEntry]
-	activeID    *ui.Signal[string]
-	deps        runtimeDeps
+	mu           sync.Mutex
+	entries      []*serviceEntry
+	byID         map[string]*serviceEntry
+	loading      map[*serviceEntry]bool
+	resizeGen    uint64
+	railEntries  *ui.Signal[[]*serviceEntry]
+	loaded       *ui.Signal[[]*serviceEntry]
+	activeID     *ui.Signal[string]
+	lastExternal map[string]time.Time
+	idleTimer    *time.Timer
+	idleStopped  bool
+	popups       map[*mygo.Window]*serviceEntry
+	pendingPopup *popupContext
+	deps         runtimeDeps
 }
 
 func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime {
@@ -119,10 +132,12 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 		deps.LoadMod = mods.LoadForService
 	}
 	rt := &serviceRuntime{
-		byID:    make(map[string]*serviceEntry, len(specs)),
-		loading: make(map[*serviceEntry]bool),
-		loaded:  ui.NewSignalFunc[[]*serviceEntry](nil, nil),
-		deps:    deps,
+		byID:         make(map[string]*serviceEntry, len(specs)),
+		loading:      make(map[*serviceEntry]bool),
+		loaded:       ui.NewSignalFunc[[]*serviceEntry](nil, nil),
+		lastExternal: make(map[string]time.Time),
+		popups:       make(map[*mygo.Window]*serviceEntry),
+		deps:         deps,
 	}
 	entries := make([]*serviceEntry, 0, len(specs))
 	for _, spec := range specs {
@@ -159,6 +174,8 @@ func (r *serviceRuntime) SetUnread(serviceID string, count int) {
 		return
 	}
 	e.unread.Set(count)
+	r.TouchActivity(e, r.deps.Now())
+	r.scheduleIdle()
 	if r.deps.OnUnreadChanged != nil {
 		r.deps.OnUnreadChanged()
 	}
@@ -173,6 +190,7 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 	e.spec = spec
 	e.name.Set(spec.Name)
 	e.disabled.Set(spec.Disabled)
+	r.scheduleIdle()
 }
 
 func (r *serviceRuntime) NativeView(e *serviceEntry) ui.NativeWebView {
@@ -287,6 +305,7 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	r.TouchActivity(e, r.deps.Now())
 	e.applyLifecycle(eventWebViewCreated)
 	r.markLoaded(e)
+	r.scheduleIdle()
 	r.deps.Status(fmt.Sprintf("Loaded %s (session %s)", e.spec.Name, e.spec.SessionName()))
 	log.Printf("service=%s session=%s event=loaded url=%s", e.spec.ID, e.spec.SessionName(), url)
 }
@@ -304,54 +323,24 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
 	}
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		spec := e.spec
-		switch decideNavigation(spec, mod, navigationRequest{URL: req.URL, UserInitiated: req.UserInitiated, IsWindowOpen: true}) {
-		case navOpenPopup:
-			w, h := req.Width, req.Height
-			if w <= 0 {
-				w = 560
-			}
-			if h <= 0 {
-				h = 720
-			}
-			return &mygo.WindowOptions{
-				Parent: r.parentWindow(),
-				Title:  spec.Name,
-				Width:  w,
-				Height: h,
-			}
-		case navLoadInPage:
-			target := req.URL
-			r.deps.RunOnMain(func() {
-				if err := page.LoadURL(target); err != nil {
-					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", spec.ID, target, err)
-				}
-			})
-		case navOpenExternal:
-			log.Printf("service=%s event=open_external source=window_open user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
-			if r.deps.OpenExternal != nil {
-				target := req.URL
-				go func() { r.deps.OpenExternal(target) }()
-			}
-		case navIgnore:
-			log.Printf("service=%s event=window_open_ignored user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
-		}
-		return nil
+		r.mu.Lock()
+		authChain := e.authChain
+		r.mu.Unlock()
+		return r.handleWindowOpen(e, mod, page, req, e.url.Peek(), authChain, false)
 	})
 	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
-		spec := e.spec
-		if decideNavigation(spec, mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
-			return
+		if isAuthURL(ev.URL) {
+			r.mu.Lock()
+			e.authChain = true
+			r.mu.Unlock()
 		}
-		ev.PreventDefault()
-		log.Printf("service=%s event=open_external source=will_navigate user_initiated=%v url=%s", spec.ID, ev.UserInitiated, ev.URL)
-		if r.deps.OpenExternal != nil {
-			target := ev.URL
-			go func() { r.deps.OpenExternal(target) }()
-		}
+		r.mu.Lock()
+		authChain := e.authChain
+		r.mu.Unlock()
+		r.handleWillNavigate(e, mod, ev, e.url.Peek(), authChain, false)
 	})
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		grant := permissionGranted(req.Permissions)
+		grant := permissionGranted(e.spec, req.Origin, req.Permissions)
 		log.Printf("service=%s event=permission origin=%s kinds=%v granted=%v", e.spec.ID, req.Origin, req.Permissions, grant)
 		r.deps.Status(fmt.Sprintf("%s permission %v from %s: %v", e.spec.Name, req.Permissions, req.Origin, grant))
 		return grant
@@ -361,19 +350,30 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		count := services.ParseUnreadCount(ev.Title)
 		if count != e.unread.Peek() {
 			e.unread.Set(count)
+			r.TouchActivity(e, r.deps.Now())
+			r.scheduleIdle()
 			if r.deps.OnUnreadChanged != nil {
 				r.deps.OnUnreadChanged()
 			}
 		}
 	})
 	page.OnDidNavigate(func(u string) {
+		prev := e.url.Peek()
 		e.url.Set(u)
+		r.mu.Lock()
+		if e.spec.InAppAllowed(u) {
+			e.authChain = false
+		} else if isAuthURL(u) || isAuthURL(prev) {
+			e.authChain = true
+		}
+		r.mu.Unlock()
 		if r.deps.OnNavigated != nil {
 			r.deps.OnNavigated()
 		}
 	})
 	page.OnDidFinishLoad(func() {
 		e.pid.Set(page.ProcessID())
+		r.RefreshServiceRSS(e)
 		log.Printf("service=%s event=finish_load pid=%d gpu_pid=%d ua=%q", e.spec.ID, page.ProcessID(), page.GPUProcessID(), page.UserAgent())
 	})
 	page.OnDidFailLoad(func(err *mygo.LoadError) {
@@ -389,13 +389,29 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 	})
 	page.OnAudibleChanged(func(audible bool) {
 		e.audible.Set(audible)
+		r.scheduleIdle()
 	})
 	page.OnCaptureStateChanged(func(kind mygo.CaptureKind, state mygo.CaptureState) {
 		log.Printf("service=%s event=capture kind=%v state=%v", e.spec.ID, kind, state)
 	})
 }
 
-func permissionGranted(perms []mygo.Permission) bool {
+func securePermissionOrigin(rawURL string) bool {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	host := u.Hostname()
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+func permissionGranted(spec services.Spec, origin string, perms []mygo.Permission) bool {
+	if !spec.OriginAllowed(origin) || !securePermissionOrigin(origin) {
+		return false
+	}
 	for _, perm := range perms {
 		switch perm {
 		case mygo.PermissionCamera, mygo.PermissionMicrophone, mygo.PermissionNotifications:
@@ -403,6 +419,173 @@ func permissionGranted(perms []mygo.Permission) bool {
 		}
 	}
 	return false
+}
+
+func (r *serviceRuntime) handleWindowOpen(e *serviceEntry, mod *mods.Mod, page *mygo.Page, req mygo.WindowOpenRequest, currentURL string, authChain bool, allowModHosts bool) *mygo.WindowOptions {
+	spec := e.spec
+	action := decideNavigation(spec, mod, navigationRequest{
+		URL:              req.URL,
+		CurrentURL:       currentURL,
+		UserInitiated:    req.UserInitiated,
+		IsWindowOpen:     true,
+		CanOpenAuthPopup: runtime.GOOS != "linux",
+		AuthChain:        authChain,
+		AllowModHosts:    allowModHosts,
+	})
+	switch action {
+	case navOpenPopup:
+		w, h := req.Width, req.Height
+		if w <= 0 {
+			w = 560
+		}
+		if h <= 0 {
+			h = 720
+		}
+		r.mu.Lock()
+		r.pendingPopup = &popupContext{entry: e, mod: mod, url: req.URL, authChain: authChain || isAuthURL(req.URL)}
+		r.mu.Unlock()
+		return r.popupWindowOptions(e, w, h)
+	case navLoadInPage:
+		target := req.URL
+		if isAuthURL(target) {
+			r.mu.Lock()
+			e.authChain = true
+			r.mu.Unlock()
+		}
+		r.deps.RunOnMain(func() {
+			if err := page.LoadURL(target); err != nil {
+				log.Printf("service=%s event=in_app_nav_error url=%s err=%v", spec.ID, target, err)
+			}
+		})
+	case navOpenExternal:
+		log.Printf("service=%s event=open_external source=window_open user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
+		r.openExternal(req.URL)
+	case navIgnore:
+		log.Printf("service=%s event=window_open_ignored user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
+	}
+	return nil
+}
+
+func (r *serviceRuntime) popupWindowOptions(e *serviceEntry, w, h int) *mygo.WindowOptions {
+	pageOpts := mygo.PageOptions{
+		Session:   e.session,
+		UserAgent: e.spec.EffectiveUserAgent(r.deps.UserAgent()),
+	}
+	if r.deps.Adblock != nil {
+		pageOpts.ContentRules = r.deps.Adblock.ContentRulesFor(e, r.deps.AdBlockEnabled())
+	}
+	return &mygo.WindowOptions{
+		Parent: r.parentWindow(),
+		Title:  e.spec.Name,
+		Width:  w,
+		Height: h,
+		Page:   pageOpts,
+	}
+}
+
+func (r *serviceRuntime) AttachPopup(w *mygo.Window) {
+	if w == nil {
+		return
+	}
+	r.mu.Lock()
+	pc := r.pendingPopup
+	r.pendingPopup = nil
+	if pc == nil {
+		r.mu.Unlock()
+		return
+	}
+	r.popups[w] = pc.entry
+	r.mu.Unlock()
+	page := w.Page()
+	if page == nil {
+		r.removePopup(w)
+		return
+	}
+	currentURL := pc.url
+	authChain := pc.authChain || isAuthURL(currentURL)
+	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
+		return r.handleWindowOpen(pc.entry, pc.mod, page, req, currentURL, authChain, true)
+	})
+	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
+		if isAuthURL(ev.URL) {
+			authChain = true
+		}
+		r.handleWillNavigate(pc.entry, pc.mod, ev, currentURL, authChain, true)
+	})
+	page.OnDidNavigate(func(u string) {
+		prev := currentURL
+		currentURL = u
+		if pc.entry.spec.InAppAllowed(u) {
+			authChain = false
+		} else if isAuthURL(u) || isAuthURL(prev) {
+			authChain = true
+		}
+	})
+	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
+		grant := permissionGranted(pc.entry.spec, req.Origin, req.Permissions)
+		log.Printf("service=%s event=permission source=popup origin=%s kinds=%v granted=%v", pc.entry.spec.ID, req.Origin, req.Permissions, grant)
+		return grant
+	})
+	w.OnClose(func(*mygo.CloseEvent) { r.removePopup(w) })
+}
+
+func (r *serviceRuntime) removePopup(w *mygo.Window) {
+	r.mu.Lock()
+	delete(r.popups, w)
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) closePopups(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	r.mu.Lock()
+	var toClose []*mygo.Window
+	for w, owner := range r.popups {
+		if owner == e {
+			toClose = append(toClose, w)
+			delete(r.popups, w)
+		}
+	}
+	r.mu.Unlock()
+	for _, w := range toClose {
+		if w != nil && !w.IsDestroyed() {
+			w.Destroy()
+		}
+	}
+}
+
+func (r *serviceRuntime) handleWillNavigate(e *serviceEntry, mod *mods.Mod, ev *mygo.NavigateEvent, currentURL string, authChain bool, allowModHosts bool) {
+	if ev == nil || e == nil {
+		return
+	}
+	if decideNavigation(e.spec, mod, navigationRequest{
+		URL:           ev.URL,
+		CurrentURL:    currentURL,
+		UserInitiated: ev.UserInitiated,
+		AuthChain:     authChain,
+		AllowModHosts: allowModHosts,
+	}) != navOpenExternal {
+		return
+	}
+	ev.PreventDefault()
+	log.Printf("service=%s event=open_external source=will_navigate user_initiated=%v url=%s", e.spec.ID, ev.UserInitiated, ev.URL)
+	r.openExternal(ev.URL)
+}
+
+func (r *serviceRuntime) openExternal(target string) {
+	if r.deps.OpenExternal == nil || target == "" {
+		return
+	}
+	now := r.deps.Now()
+	r.mu.Lock()
+	if last, ok := r.lastExternal[target]; ok && now.Sub(last) < time.Second {
+		r.mu.Unlock()
+		return
+	}
+	r.lastExternal[target] = now
+	r.mu.Unlock()
+	go func() { r.deps.OpenExternal(target) }()
 }
 
 func (r *serviceRuntime) parentWindow() *mygo.Window {
@@ -416,6 +599,7 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 	if e == nil {
 		return
 	}
+	r.closePopups(e)
 	view := r.takeView(e)
 	var page *mygo.Page
 	if view != nil {
@@ -435,6 +619,7 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 	if view != nil {
 		view.Destroy()
 	}
+	r.scheduleIdle()
 }
 
 func (r *serviceRuntime) Activate(e *serviceEntry) {
@@ -444,6 +629,9 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 	now := r.deps.Now()
 	if prev := r.activePeek(); prev != nil && prev != e {
 		r.TouchActivity(prev, now)
+		if pv := r.View(prev); pv != nil && pv.Page() != nil {
+			pv.Page().SetMemoryTarget(mygo.MemoryLow)
+		}
 	}
 	r.activeID.Set(e.spec.ID)
 	r.TouchActivity(e, now)
@@ -461,11 +649,16 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 		r.deps.Status("Resumed " + e.spec.Name)
 	}
 	if view != nil {
+		if view.Page() != nil {
+			view.Page().SetMemoryTarget(mygo.MemoryNormal)
+		}
 		if r.consumeStaleResize(e) && r.deps.SyncHiddenResize != nil {
 			r.deps.SyncHiddenResize(view)
 		}
 		view.Focus()
+		r.RefreshServiceRSS(e)
 	}
+	r.scheduleIdle()
 }
 
 func (r *serviceRuntime) NoteWindowResized() {
@@ -494,28 +687,49 @@ func (r *serviceRuntime) consumeStaleResize(e *serviceEntry) bool {
 // syncHiddenWebViewResize nudges WebKitGTK on Linux when a hidden Service
 // becomes visible after a window resize, forcing WebKit to relayout and
 // repaint its viewport tiles at the new dimensions.
+var (
+	zoomNudgeMu     sync.Mutex
+	zoomNudgeActive = map[*mygo.WebView]bool{}
+)
+
 func syncHiddenWebViewResize(wv *mygo.WebView) {
 	if runtime.GOOS != "linux" || wv == nil || wv.IsDestroyed() {
 		return
 	}
+	zoomNudgeMu.Lock()
+	if zoomNudgeActive[wv] {
+		zoomNudgeMu.Unlock()
+		return
+	}
+	zoomNudgeActive[wv] = true
+	zoomNudgeMu.Unlock()
+	finish := func() {
+		zoomNudgeMu.Lock()
+		delete(zoomNudgeActive, wv)
+		zoomNudgeMu.Unlock()
+	}
 	time.AfterFunc(30*time.Millisecond, func() {
 		mygo.RunOnMain(func() {
 			if wv.IsDestroyed() {
+				finish()
 				return
 			}
 			page := wv.Page()
 			if page == nil {
+				finish()
 				return
 			}
-			z := page.ZoomFactor()
-			if z <= 0 {
-				z = 1.0
+			base := page.ZoomFactor()
+			if base <= 0 {
+				base = 1.0
 			}
-			page.SetZoomFactor(z * 1.001)
+			nudged := base * 1.001
+			page.SetZoomFactor(nudged)
 			time.AfterFunc(30*time.Millisecond, func() {
 				mygo.RunOnMain(func() {
-					if !wv.IsDestroyed() {
-						page.SetZoomFactor(z)
+					defer finish()
+					if !wv.IsDestroyed() && page.ZoomFactor() == nudged {
+						page.SetZoomFactor(base)
 					}
 				})
 			})
@@ -556,6 +770,7 @@ func (r *serviceRuntime) FallbackActive(next *serviceEntry) {
 		r.Unload(next)
 	}
 	r.EnsureLoaded(next)
+	r.scheduleIdle()
 }
 
 func (r *serviceRuntime) ReloadActive() {
@@ -586,8 +801,10 @@ func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
 		if e.lifecycle.State() == serviceSuspended {
 			e.applyLifecycle(eventServiceResumed)
 		}
+		r.TouchActivity(e, r.deps.Now())
 		r.deps.Status("Resumed " + e.spec.Name)
 		log.Printf("service=%s event=resumed", e.spec.ID)
+		r.scheduleIdle()
 		return
 	}
 	page.Suspend(func(err error) {
@@ -600,6 +817,7 @@ func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
 		e.applyLifecycle(eventServiceSuspended)
 		r.deps.Status("Suspended " + e.spec.Name)
 		log.Printf("service=%s event=suspended", e.spec.ID)
+		r.scheduleIdle()
 	})
 }
 
@@ -619,6 +837,7 @@ func (r *serviceRuntime) TouchActivity(e *serviceEntry, now time.Time) {
 	}
 	r.mu.Lock()
 	e.lastActiveAt = now
+	e.suspendFailed = false
 	r.mu.Unlock()
 }
 
@@ -636,7 +855,7 @@ func (r *serviceRuntime) IdleSuspendCandidates(now time.Time, idleMinutes int) [
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range entries {
-		if e == nil || e.spec.ID == activeID || e.view == nil {
+		if e == nil || e.spec.ID == activeID || e.view == nil || e.suspendPending || e.suspendFailed {
 			continue
 		}
 		if e.lifecycle.State() != serviceActive || e.audible.Peek() {
@@ -649,56 +868,134 @@ func (r *serviceRuntime) IdleSuspendCandidates(now time.Time, idleMinutes int) [
 	return candidates
 }
 
-func (r *serviceRuntime) PollResourcesAndIdle(now time.Time) {
+func (r *serviceRuntime) RefreshServiceRSS(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	pid := e.pid.Peek()
+	if pid <= 0 {
+		return
+	}
+	if kb, ok := services.ProcessRSSKB(pid); ok {
+		e.rssKB.Set(kb)
+	}
+}
+
+func (r *serviceRuntime) RefreshActiveRSS() {
+	r.RefreshServiceRSS(r.activePeek())
+}
+
+func (r *serviceRuntime) LowMemory() {
+	activeID := r.activeID.Peek()
 	for _, e := range r.Snapshot() {
-		pid := e.pid.Peek()
-		if pid <= 0 {
+		if e == nil || e.spec.ID == activeID {
 			continue
 		}
-		if kb, ok := services.ProcessRSSKB(pid); ok {
-			e.rssKB.Set(kb)
+		if view := r.View(e); view != nil && view.Page() != nil {
+			view.Page().SetMemoryTarget(mygo.MemoryLow)
 		}
 	}
+}
+
+func idleDelay(now, earliest time.Time) time.Duration {
+	d := earliest.Sub(now)
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func (r *serviceRuntime) scheduleIdle() {
+	r.mu.Lock()
+	if r.idleTimer != nil {
+		r.idleTimer.Stop()
+		r.idleTimer = nil
+	}
+	if r.idleStopped {
+		r.mu.Unlock()
+		return
+	}
+	idleMinutes := r.deps.IdleSuspendMins()
+	if idleMinutes <= 0 {
+		r.mu.Unlock()
+		return
+	}
+	if idleMinutes > services.MaxIdleSuspendMinutes {
+		idleMinutes = services.MaxIdleSuspendMinutes
+	}
+	threshold := time.Duration(idleMinutes) * time.Minute
+	activeID := r.activeID.Peek()
+	var earliest time.Time
+	for _, e := range r.entries {
+		if e == nil || e.spec.ID == activeID || e.view == nil || e.suspendPending || e.suspendFailed {
+			continue
+		}
+		if e.lifecycle.State() != serviceActive || e.audible.Peek() || e.lastActiveAt.IsZero() {
+			continue
+		}
+		due := e.lastActiveAt.Add(threshold)
+		if earliest.IsZero() || due.Before(earliest) {
+			earliest = due
+		}
+	}
+	if earliest.IsZero() {
+		r.mu.Unlock()
+		return
+	}
+	delay := idleDelay(r.deps.Now(), earliest)
+	r.idleTimer = time.AfterFunc(delay, func() {
+		r.deps.RunOnMain(func() { r.checkIdleDue(r.deps.Now()) })
+	})
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) RescheduleIdle() { r.scheduleIdle() }
+
+func (r *serviceRuntime) StopIdleTimer() {
+	r.mu.Lock()
+	r.idleStopped = true
+	if r.idleTimer != nil {
+		r.idleTimer.Stop()
+		r.idleTimer = nil
+	}
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) checkIdleDue(now time.Time) {
 	for _, e := range r.IdleSuspendCandidates(now, r.deps.IdleSuspendMins()) {
 		entry := e
 		view := r.View(entry)
-		if view == nil || !r.beginSuspend(entry) {
+		if view == nil || view.Page() == nil || !r.beginSuspend(entry) {
 			continue
 		}
 		view.Page().Suspend(func(err error) {
-			defer r.endSuspend(entry)
+			finish := func() {
+				r.endSuspend(entry)
+				r.scheduleIdle()
+			}
 			if err != nil {
+				r.mu.Lock()
+				entry.suspendFailed = true
+				r.mu.Unlock()
 				log.Printf("service=%s event=idle_suspend_failed err=%v", entry.spec.ID, err)
+				finish()
 				return
 			}
 			if r.View(entry) != view {
+				finish()
 				return
 			}
 			if r.activeID.Peek() == entry.spec.ID {
 				view.Page().Resume()
+				finish()
 				return
 			}
 			entry.applyLifecycle(eventServiceSuspended)
 			log.Printf("service=%s event=idle_suspended", entry.spec.ID)
+			finish()
 		})
 	}
-}
-
-func (r *serviceRuntime) StartResourceMonitor(stop <-chan struct{}) {
-	go func() {
-		ticker := time.NewTicker(30 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case now := <-ticker.C:
-				r.deps.RunOnMain(func() {
-					r.PollResourcesAndIdle(now)
-				})
-			}
-		}
-	}()
+	r.scheduleIdle()
 }
 
 func (r *serviceRuntime) ReloadLoaded() {

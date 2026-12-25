@@ -68,6 +68,8 @@ func (s *readyState) close() {
 	s.once.Do(func() { close(s.ch) })
 }
 
+// Runtime owns filter-list preparation, generation supersession, readiness,
+// chunk pruning, and the compiled content rules.
 type Runtime struct {
 	mu       sync.Mutex
 	opts     RuntimeOptions

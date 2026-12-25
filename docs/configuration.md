@@ -26,14 +26,18 @@ Missing files and missing fields use defaults. Icon fetches only connect to publ
 |---|---|---|
 | `user_agent` | string | Safari 27.3 user agent on all platforms (WebKitGTK apps stall with an X11+Safari hybrid) |
 | `global_mods` | string array | `[]`. Mod IDs injected into every service as CSS/userscripts with `capataz.id` and `capataz.injectCSS` only |
-| `close_to_tray` | bool | `false`. Hide the window to the tray instead of quitting on close |
-| `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables; max `10080`. Suspended services stop notifications and unread updates until selected |
+| `close_to_tray` | bool | `false`. Hide the window to the tray instead of quitting on close. On Linux the tray host is detected asynchronously; if none is present the window closes normally |
+| `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables; max `10080`. Suspended services stop notifications and unread updates until selected. Page suspension is available on Windows; WebKit on macOS and Linux cannot suspend pages |
 | `adblock` | bool | `true`. Block ads and trackers using EasyList, EasyPrivacy, and Peter Lowe's list |
 | `adblock_disabled_lists` | string array | `[]`. Filter list IDs to skip: `easylist`, `easyprivacy`, `peterlowes` |
 
 ## Per-service config
 
 `services.json` is the sole source of truth for which services are configured: every listed entry becomes a service on the Rail, and removing an entry removes that service. When the file is missing, Capataz starts with the built-in defaults: `gmail`, `whatsapp`, `gmail-2`, `slack`, `asana-harvest`, and `harvest`.
+
+On Linux, WebKitGTK popups do not expose `window.opener`, so auth-host `window.open` URLs load in the Service view instead. Popup-based OAuth SDKs that require a popup handle may fail there; redirect-based login works.
+
+Custom or tenant-specific SSO hosts (for example Okta or Auth0 tenants, corporate ADFS, or separate MFA hosts) must be listed in the Service's `in_app_hosts`.
 
 Each listed `id` that matches a built-in Catalog preset inherits that preset's omitted fields (`name`, `url`, `in_app_hosts`, `user_agent`). An `id` that matches no preset loads as a custom service when `url` is set; a preset id without `url` cannot occur, and an unknown id without `url` is an error.
 

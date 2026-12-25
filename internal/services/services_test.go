@@ -470,3 +470,36 @@ func TestValidateOptions(t *testing.T) {
 		t.Fatal("expected invalid hostname label option to be rejected")
 	}
 }
+
+func TestInAppAllowedHTTPOwnHost(t *testing.T) {
+	spec := Spec{URL: "http://192.168.1.10:8065/"}
+	if !spec.InAppAllowed("http://192.168.1.10:8065/channels/town-square") {
+		t.Fatal("http own host should be allowed")
+	}
+	if spec.InAppAllowed("http://other.example/") {
+		t.Fatal("external http should not be allowed")
+	}
+	if !spec.InAppAllowed("http://192.168.1.10:9999/") {
+		t.Fatal("same hostname on another port should stay in app for navigation")
+	}
+	if spec.OriginAllowed("http://192.168.1.10:9999/") {
+		t.Fatal("different port should not match strict permission origin")
+	}
+	if !spec.InAppAllowed("http://192.168.1.10:8065/") {
+		t.Fatal("same origin should be allowed")
+	}
+	upgrade := Spec{URL: "http://app.example.com/"}
+	if !upgrade.InAppAllowed("https://app.example.com/login") {
+		t.Fatal("https upgrade of service host should be allowed for navigation")
+	}
+	if upgrade.OriginAllowed("https://app.example.com/") {
+		t.Fatal("https upgrade must not match strict permission origin")
+	}
+	explicit := Spec{URL: "https://app.example.com:443/"}
+	if !explicit.OriginAllowed("https://app.example.com/") {
+		t.Fatal("explicit default port should normalize for origin checks")
+	}
+	if !explicit.InAppAllowed("https://app.example.com:8443/") {
+		t.Fatal("same hostname on another port should stay in app for navigation")
+	}
+}

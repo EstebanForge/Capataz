@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -362,6 +363,7 @@ func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
 func (a *capatazApp) openServices() {
 	if e := a.selectedPanelEntry(); e != nil {
 		a.panels.loadEntry(e, a.appCfg.AdBlockEnabled())
+		a.runtime.RefreshServiceRSS(e)
 	}
 	a.panelMode.Set(panelServices)
 	a.status.Set("Services & Mods")
@@ -471,6 +473,7 @@ func (a *capatazApp) confirmAddService() {
 		return
 	}
 	a.panels.loadEntry(entry, a.appCfg.AdBlockEnabled())
+	a.runtime.RefreshServiceRSS(entry)
 	a.panels.addOpen.Set(false)
 	a.refreshMenuLabels()
 	a.status.Set("Added " + spec.Name + " (saved to services.json)")
@@ -495,6 +498,7 @@ func (a *capatazApp) confirmRemoveService() {
 	next := a.runtime.Snapshot()
 	if len(next) > 0 {
 		a.panels.loadEntry(next[0], a.appCfg.AdBlockEnabled())
+		a.runtime.RefreshServiceRSS(next[0])
 	} else {
 		a.panels.selectedID.Set("")
 	}
@@ -543,6 +547,7 @@ func (a *capatazApp) servicesPanel() {
 					return panelRowSt
 				})).OnClick(func() {
 					a.panels.loadEntry(e, a.appCfg.AdBlockEnabled())
+					a.runtime.RefreshServiceRSS(e)
 				}).Children(func() {
 					ui.Box().Style(miniTileSt).Children(func() {
 						ui.Show(func() bool { return e.icon.Get() != nil }, func() {
@@ -768,6 +773,17 @@ func (a *capatazApp) settingsPanel() {
 		ui.Column().Style(settingsCardSt).Children(func() {
 			ui.Text("General").Style(s.FontSize(14), s.FontWeight(s.Semibold))
 			ui.Switch(a.panels.settings.closeToTray, "Close window to system tray")
+			if runtime.GOOS == "linux" {
+				ui.Text(func() string {
+					if !a.panels.settings.closeToTray.Get() || a.trayHost.Get() == trayHostPresent {
+						return ""
+					}
+					if a.trayHost.Get() == trayHostUnknown {
+						return "Checking system tray availability..."
+					}
+					return "No system tray host detected. Closing the window will quit Capataz."
+				}).Style(metaSt)
+			}
 			ui.Text("Default User-Agent").Style(fieldLabelSt)
 			ui.TextInput(a.panels.settings.userAgent).Placeholder(services.DefaultUserAgent()).Style(inputSt)
 			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
@@ -858,6 +874,7 @@ func (a *capatazApp) settingsPanel() {
 				eff := settingsDiff(a.appCfg, cfg)
 				a.appCfg = cfg
 				a.userAgent = cfg.EffectiveUserAgent()
+				a.runtime.RescheduleIdle()
 				switch {
 				case eff.ReloadServices && eff.AdblockChanged:
 					a.reloadAdBlock()

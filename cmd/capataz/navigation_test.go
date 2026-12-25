@@ -112,10 +112,22 @@ func TestDecideNavigationWindowOpen(t *testing.T) {
 			want: navIgnore,
 		},
 		{
-			name: "OAuth identity host loads in page on window.open",
+			name: "OAuth identity host opens popup when platform supports opener",
+			spec: services.Spec{ID: "discord", URL: "https://discord.com/app"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.com/o/oauth2/auth", UserInitiated: true, IsWindowOpen: true, CanOpenAuthPopup: true},
+			want: navOpenPopup,
+		},
+		{
+			name: "OAuth identity host loads in page without opener support",
 			spec: services.Spec{ID: "discord", URL: "https://discord.com/app"}, mod: nil,
 			req:  navigationRequest{URL: "https://accounts.google.com/o/oauth2/auth", UserInitiated: true, IsWindowOpen: true},
 			want: navLoadInPage,
+		},
+		{
+			name: "script-opened auth popup is ignored",
+			spec: services.Spec{ID: "discord", URL: "https://discord.com/app"}, mod: nil,
+			req:  navigationRequest{URL: "https://accounts.google.com/o/oauth2/auth", UserInitiated: false, IsWindowOpen: true, CanOpenAuthPopup: true},
+			want: navIgnore,
 		},
 		{
 			name: "non-web scheme is ignored",
@@ -254,10 +266,16 @@ func TestDecideNavigationWillNavigate(t *testing.T) {
 			want: navOpenExternal,
 		},
 		{
-			name: "Okta SSO click stays in app",
-			spec: services.Spec{ID: "jira", URL: "https://acme.atlassian.net/"}, mod: nil,
+			name: "configured Okta tenant stays in app",
+			spec: services.Spec{ID: "jira", URL: "https://acme.atlassian.net/", InAppHosts: []string{"acme.okta.com"}}, mod: nil,
 			req:  navigationRequest{URL: "https://acme.okta.com/app/sso/saml", UserInitiated: true},
 			want: navAllow,
+		},
+		{
+			name: "unconfigured Okta tenant opens external",
+			spec: services.Spec{ID: "jira", URL: "https://acme.atlassian.net/"}, mod: nil,
+			req:  navigationRequest{URL: "https://acme.okta.com/app/sso/saml", UserInitiated: true},
+			want: navOpenExternal,
 		},
 		{
 			name: "auth host spoof suffix opens external",
@@ -275,5 +293,76 @@ func TestDecideNavigationWillNavigate(t *testing.T) {
 				t.Fatalf("decideNavigation() = %s, want %s", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestDecideNavigationHTTPOwnHost(t *testing.T) {
+	spec := services.Spec{ID: "mattermost", URL: "http://192.168.1.10:8065/"}
+	if got := decideNavigation(spec, nil, navigationRequest{URL: "http://192.168.1.10:8065/channels/town-square", UserInitiated: true}); got != navAllow {
+		t.Fatalf("http own host navigation = %s, want allow", got)
+	}
+	if got := decideNavigation(spec, nil, navigationRequest{URL: "http://evil.example/", UserInitiated: true}); got != navOpenExternal {
+		t.Fatalf("external http navigation = %s, want open_external", got)
+	}
+}
+
+func TestDecideNavigationAuthChain(t *testing.T) {
+	spec := services.Spec{ID: "app", URL: "https://app.example.com/"}
+	if got := decideNavigation(spec, nil, navigationRequest{URL: "https://sso.corp.example/saml", CurrentURL: "https://login.microsoftonline.com/common", UserInitiated: true}); got != navAllow {
+		t.Fatalf("auth chain navigation = %s, want allow", got)
+	}
+	if got := decideNavigation(spec, nil, navigationRequest{URL: "https://sso.corp.example/saml", CurrentURL: "https://app.example.com/", UserInitiated: true}); got != navOpenExternal {
+		t.Fatalf("non-auth chain navigation = %s, want open_external", got)
+	}
+}
+
+func TestCatalogServiceURLsAreInApp(t *testing.T) {
+	for _, spec := range services.Catalog() {
+		if spec.ResolvedURL() == "" {
+			continue
+		}
+		if !spec.InAppAllowed(spec.URL) {
+			t.Fatalf("catalog preset %s URL %s is not in-app allowed", spec.ID, spec.URL)
+		}
+	}
+}
+
+func TestDecideNavigationPopupPolicy(t *testing.T) {
+	mod := writePopupMod(t)
+	spec := navSpec()
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://pop.example/callback",
+		CurrentURL:    "https://pop.example/login",
+		UserInitiated: true,
+		AllowModHosts: true,
+	}); got != navAllow {
+		t.Fatalf("popup mod host navigation = %s, want allow", got)
+	}
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://pop.example/oauth2/authorize",
+		UserInitiated: true,
+		IsWindowOpen:  true,
+		AllowModHosts: true,
+	}); got != navOpenPopup {
+		t.Fatalf("window.open to mod popup host = %s, want open_popup", got)
+	}
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://adfs.corp.example/adfs/ls/",
+		CurrentURL:    "https://accounts.google.com/o/oauth2/auth",
+		UserInitiated: true,
+	}); got != navAllow {
+		t.Fatalf("popup auth-host navigation = %s, want allow", got)
+	}
+}
+
+func TestDecideNavigationAuthChainRejectsHTTP(t *testing.T) {
+	spec := services.Spec{ID: "app", URL: "https://app.example.com/"}
+	req := navigationRequest{
+		URL:           "http://adfs.corp.example/adfs/ls/",
+		CurrentURL:    "https://accounts.google.com/o/oauth2/auth",
+		UserInitiated: true,
+	}
+	if got := decideNavigation(spec, nil, req); got != navOpenExternal {
+		t.Fatalf("http auth-chain navigation = %s, want open_external", got)
 	}
 }

@@ -35,14 +35,42 @@ func (a navigationAction) String() string {
 }
 
 type navigationRequest struct {
-	URL           string
-	UserInitiated bool
-	IsWindowOpen  bool
+	URL              string
+	CurrentURL       string
+	UserInitiated    bool
+	IsWindowOpen     bool
+	CanOpenAuthPopup bool
+	AuthChain        bool
+	AllowModHosts    bool
 }
 
 func isWebURL(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https")
+}
+
+func sameOrigin(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil || ua.Scheme == "" || ub.Scheme == "" {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) &&
+		strings.EqualFold(ua.Hostname(), ub.Hostname()) &&
+		effectiveURLPort(ua) == effectiveURLPort(ub)
+}
+
+func effectiveURLPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch u.Scheme {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 func isAuthURL(rawURL string) bool {
@@ -65,13 +93,15 @@ func isAuthHost(host string) bool {
 		"id.atlassian.com",
 		"auth.atlassian.com",
 		"login.microsoftonline.com",
+		"login.windows.net",
 		"login.live.com",
 		"account.microsoft.com",
 		"appleid.apple.com",
+		"idmsa.apple.com",
 		"id.getharvest.com":
 		return true
 	}
-	for _, suffix := range []string{".auth0.com", ".okta.com", ".oktapreview.com"} {
+	for _, suffix := range []string{".b2clogin.com", ".onelogin.com", ".duosecurity.com"} {
 		if strings.HasSuffix(host, suffix) && len(host) > len(suffix) {
 			return true
 		}
@@ -107,11 +137,27 @@ func isTwoLetterAlpha(s string) bool {
 // decideNavigation resolves one navigation request against the Service's
 // in-app hosts, common OAuth/SSO identity hosts, and its Mod's popup hosts.
 func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) navigationAction {
+	if !req.IsWindowOpen && req.AllowModHosts && mod != nil && mod.PopupAllowed(req.URL) {
+		return navAllow
+	}
+	inAuthChain := isAuthURL(req.URL) || isAuthURL(req.CurrentURL) || (req.AuthChain && sameOrigin(req.URL, req.CurrentURL))
+	if !req.IsWindowOpen && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.URL)), "https://") {
+		inAuthChain = isAuthURL(req.URL) || (req.AuthChain && sameOrigin(req.URL, req.CurrentURL))
+	}
 	if req.IsWindowOpen {
 		if mod != nil && mod.PopupAllowed(req.URL) {
 			return navOpenPopup
 		}
-		if spec.InAppAllowed(req.URL) || isAuthURL(req.URL) {
+		if isAuthURL(req.URL) {
+			if !req.UserInitiated {
+				return navIgnore
+			}
+			if !req.CanOpenAuthPopup {
+				return navLoadInPage
+			}
+			return navOpenPopup
+		}
+		if spec.InAppAllowed(req.URL) {
 			return navLoadInPage
 		}
 		if req.UserInitiated && isWebURL(req.URL) {
@@ -125,7 +171,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 	if !isWebURL(req.URL) {
 		return navAllow
 	}
-	if spec.InAppAllowed(req.URL) || isAuthURL(req.URL) {
+	if spec.InAppAllowed(req.URL) || inAuthChain {
 		return navAllow
 	}
 	return navOpenExternal

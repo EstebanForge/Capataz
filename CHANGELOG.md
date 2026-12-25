@@ -1,5 +1,13 @@
 # Changelog
 
+## 20261225.2
+
+- Deepened the Service runtime module: lifecycle, view ownership, pending loads, suspend/resume, activity, page wiring, preload assembly, Mod bridge registration, and active navigation now sit behind `serviceRuntime` with webview, adblock, Mod bridge, Mod loader, and global preload seams; merged the registry into the runtime and made signals read-only.
+- Made Service edits transactional with `serviceCatalog`: persist first, commit once, return effects for token revocation, reloads, data deletion, active fallback, and adblock recompilation; panels share the runtime Rail list.
+- Moved the adblock pipeline into `internal/adblock.Runtime` with `Compiler` and `Prepare` seams, generation supersession, readiness, chunk pruning, and cache writes; added bisect, supersede, deadline, and stale-save tests.
+- Consolidated settings into `settingsForm` with `Load`, `Config`, and `settingsDiff`; panels render form signals and apply the returned effects.
+- Added reactive Service name/disabled signals, kept the Services panel open on active fallback, applied adblock effects on Add, reset disabled adblock waits, wired page handlers before mount, and removed the decorative `Spec` accessor.
+
 ## 20261225.1
 
 - Ported from O'car Campos (@OcarCampos)'s `feat/hardening-perf-lifecycle-linux` branch:

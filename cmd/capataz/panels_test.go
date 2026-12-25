@@ -511,3 +511,17 @@ func TestAboutDialogRendersWithoutUntrackedReads(t *testing.T) {
 		t.Fatal("Escape did not close about dialog")
 	}
 }
+
+func TestMainViewResizeKeepsCleanLayout(t *testing.T) {
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.view, 1280, 820)
+	t.Cleanup(tt.Close)
+
+	for _, sz := range [][2]float32{{720, 480}, {1440, 900}, {960, 640}} {
+		tt.Resize(sz[0], sz[1])
+		tt.Advance(50 * time.Millisecond)
+		if u := tt.Untracked(); len(u) > 0 {
+			t.Fatalf("untracked reads after resize to %.0fx%.0f: %v", sz[0], sz[1], u)
+		}
+	}
+}

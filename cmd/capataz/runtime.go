@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
-	"net/url"
+	"runtime"
 	"sync"
 	"time"
 
@@ -62,23 +62,24 @@ type modBridge interface {
 }
 
 type runtimeDeps struct {
-	Views           webViewFactory
-	Adblock         adblockGate
-	Bridge          func() modBridge
-	LoadMod         func(serviceID string) (*mods.Mod, error)
-	GlobalPreload   func(serviceURL string) string
-	Status          func(string)
-	RunOnMain       func(func())
-	Now             func() time.Time
-	AdBlockEnabled  func() bool
-	IdleSuspendMins func() int
-	UserAgent       func() string
-	OnActivated     func()
-	OnUnreadChanged func()
-	OnNavigated     func()
-	OpenExternal    func(string)
-	ParentWindow    func() *mygo.Window
-	CanLoad         func() bool
+	Views            webViewFactory
+	Adblock          adblockGate
+	Bridge           func() modBridge
+	LoadMod          func(serviceID string) (*mods.Mod, error)
+	GlobalPreload    func(serviceURL string) string
+	Status           func(string)
+	RunOnMain        func(func())
+	Now              func() time.Time
+	AdBlockEnabled   func() bool
+	IdleSuspendMins  func() int
+	UserAgent        func() string
+	OnActivated      func()
+	OnUnreadChanged  func()
+	OnNavigated      func()
+	OpenExternal     func(string)
+	ParentWindow     func() *mygo.Window
+	CanLoad          func() bool
+	SyncHiddenResize func(view serviceView)
 }
 
 // serviceRuntime is the deep module that owns Service state: entries, the
@@ -88,6 +89,7 @@ type serviceRuntime struct {
 	entries     []*serviceEntry
 	byID        map[string]*serviceEntry
 	loading     map[*serviceEntry]bool
+	resizeGen   uint64
 	railEntries *ui.Signal[[]*serviceEntry]
 	loaded      *ui.Signal[[]*serviceEntry]
 	activeID    *ui.Signal[string]
@@ -302,7 +304,9 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
 	}
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		if mod != nil && mod.PopupAllowed(req.URL) {
+		spec := e.spec
+		switch decideNavigation(spec, mod, navigationRequest{URL: req.URL, UserInitiated: req.UserInitiated, IsWindowOpen: true}) {
+		case navOpenPopup:
 			w, h := req.Width, req.Height
 			if w <= 0 {
 				w = 560
@@ -312,27 +316,39 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 			}
 			return &mygo.WindowOptions{
 				Parent: r.parentWindow(),
-				Title:  e.spec.Name,
+				Title:  spec.Name,
 				Width:  w,
 				Height: h,
 			}
-		}
-		if e.spec.InAppAllowed(req.URL) {
+		case navLoadInPage:
 			target := req.URL
 			r.deps.RunOnMain(func() {
 				if err := page.LoadURL(target); err != nil {
-					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", e.spec.ID, target, err)
+					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", spec.ID, target, err)
 				}
 			})
-			return nil
-		}
-		if u, parseErr := url.Parse(req.URL); parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && req.UserInitiated {
+		case navOpenExternal:
+			log.Printf("service=%s event=open_external source=window_open user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
 			if r.deps.OpenExternal != nil {
 				target := req.URL
 				go func() { r.deps.OpenExternal(target) }()
 			}
+		case navIgnore:
+			log.Printf("service=%s event=window_open_ignored user_initiated=%v url=%s", spec.ID, req.UserInitiated, req.URL)
 		}
 		return nil
+	})
+	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
+		spec := e.spec
+		if decideNavigation(spec, mod, navigationRequest{URL: ev.URL, UserInitiated: ev.UserInitiated}) != navOpenExternal {
+			return
+		}
+		ev.PreventDefault()
+		log.Printf("service=%s event=open_external source=will_navigate user_initiated=%v url=%s", spec.ID, ev.UserInitiated, ev.URL)
+		if r.deps.OpenExternal != nil {
+			target := ev.URL
+			go func() { r.deps.OpenExternal(target) }()
+		}
 	})
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 		grant := permissionGranted(req.Permissions)
@@ -445,8 +461,66 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 		r.deps.Status("Resumed " + e.spec.Name)
 	}
 	if view != nil {
+		if r.consumeStaleResize(e) && r.deps.SyncHiddenResize != nil {
+			r.deps.SyncHiddenResize(view)
+		}
 		view.Focus()
 	}
+}
+
+func (r *serviceRuntime) NoteWindowResized() {
+	active := r.activePeek()
+	r.mu.Lock()
+	r.resizeGen++
+	if active != nil {
+		active.layoutGen = r.resizeGen
+	}
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) consumeStaleResize(e *serviceEntry) bool {
+	if e == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e.layoutGen == r.resizeGen {
+		return false
+	}
+	e.layoutGen = r.resizeGen
+	return true
+}
+
+// syncHiddenWebViewResize nudges WebKitGTK on Linux when a hidden Service
+// becomes visible after a window resize, forcing WebKit to relayout and
+// repaint its viewport tiles at the new dimensions.
+func syncHiddenWebViewResize(wv *mygo.WebView) {
+	if runtime.GOOS != "linux" || wv == nil || wv.IsDestroyed() {
+		return
+	}
+	time.AfterFunc(30*time.Millisecond, func() {
+		mygo.RunOnMain(func() {
+			if wv.IsDestroyed() {
+				return
+			}
+			page := wv.Page()
+			if page == nil {
+				return
+			}
+			z := page.ZoomFactor()
+			if z <= 0 {
+				z = 1.0
+			}
+			page.SetZoomFactor(z * 1.001)
+			time.AfterFunc(30*time.Millisecond, func() {
+				mygo.RunOnMain(func() {
+					if !wv.IsDestroyed() {
+						page.SetZoomFactor(z)
+					}
+				})
+			})
+		})
+	})
 }
 
 func (r *serviceRuntime) CanNav(fn func(*mygo.Page) bool) bool {
@@ -727,6 +801,7 @@ func (r *serviceRuntime) setView(e *serviceEntry, view serviceView) {
 	r.mu.Lock()
 	e.view = view
 	e.viewGen++
+	e.layoutGen = r.resizeGen
 	r.mu.Unlock()
 }
 

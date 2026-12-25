@@ -24,7 +24,7 @@ Missing files and missing fields use defaults. Icon fetches only connect to publ
 
 | Key | Values | Default |
 |---|---|---|
-| `user_agent` | string | Platform default: Safari 27.3 on macOS, WebKitGTK-compatible on Linux |
+| `user_agent` | string | Safari 27.3 user agent on all platforms (WebKitGTK apps stall with an X11+Safari hybrid) |
 | `global_mods` | string array | `[]`. Mod IDs injected into every service as CSS/userscripts with `capataz.id` and `capataz.injectCSS` only |
 | `close_to_tray` | bool | `false`. Hide the window to the tray instead of quitting on close |
 | `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables; max `10080`. Suspended services stop notifications and unread updates until selected |

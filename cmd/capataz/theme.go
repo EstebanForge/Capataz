@@ -205,12 +205,14 @@ var (
 	contentShellSt = s.Of(
 		s.Grow(1),
 		s.MinWidth(0),
+		s.MinHeight(0),
 		s.Padding(8, 8, 8, 0),
 		s.Align(s.Stretch),
 	)
 	contentSt = s.Of(
 		s.Grow(1),
 		s.MinWidth(0),
+		s.MinHeight(0),
 		s.Align(s.Stretch),
 		s.Radius(12),
 		s.Overflow(s.Clip),
@@ -222,6 +224,7 @@ var (
 	webviewWrapSt = s.Of(
 		s.Grow(1),
 		s.MinWidth(0),
+		s.MinHeight(0),
 		s.Padding(6),
 		s.Align(s.Stretch),
 		s.Background(s.Palette.Background),
@@ -229,6 +232,7 @@ var (
 	webviewSt = s.Of(
 		s.Grow(1),
 		s.MinWidth(0),
+		s.MinHeight(0),
 		s.Radius(8),
 		s.BorderWidth(1),
 		s.BorderColor(s.Palette.Border),

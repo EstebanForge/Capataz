@@ -56,11 +56,23 @@ type RuntimeOptions struct {
 
 // Runtime owns filter-list preparation, generation supersession, readiness,
 // chunk pruning, and the compiled content rules.
+type readyState struct {
+	ch   chan struct{}
+	once sync.Once
+}
+
+func (s *readyState) close() {
+	if s == nil {
+		return
+	}
+	s.once.Do(func() { close(s.ch) })
+}
+
 type Runtime struct {
 	mu       sync.Mutex
 	opts     RuntimeOptions
 	rules    []*mygo.ContentRules
-	ready    chan struct{}
+	ready    *readyState
 	gen      uint64
 	cancel   context.CancelFunc
 	timedOut atomic.Bool
@@ -79,21 +91,36 @@ func NewRuntime(opts RuntimeOptions) *Runtime {
 	if opts.Run == nil {
 		opts.Run = mygo.RunOnMain
 	}
-	return &Runtime{opts: opts, ready: make(chan struct{})}
+	return &Runtime{opts: opts, ready: &readyState{ch: make(chan struct{})}}
 }
 
 func (r *Runtime) ReadyChan() chan struct{} {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.ready
+	return r.ready.ch
 }
 
 func (r *Runtime) MarkTimedOut(ready chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.ready == ready {
+	if r.ready != nil && r.ready.ch == ready {
 		r.timedOut.Store(true)
 	}
+}
+
+// Close cancels in-flight preparation, invalidates the current generation, and
+// closes the ready channel so waiting Services unblock at quit. It is
+// idempotent and safe while a Reload goroutine is still running.
+func (r *Runtime) Close() {
+	r.mu.Lock()
+	r.gen++
+	if r.cancel != nil {
+		r.cancel()
+		r.cancel = nil
+	}
+	ready := r.ready
+	r.mu.Unlock()
+	ready.close()
 }
 
 func (r *Runtime) Pending() bool {
@@ -129,14 +156,14 @@ func (r *Runtime) Reload(needed bool, disabledIDs []string, cb ReloadCallbacks) 
 	}
 	r.gen++
 	gen := r.gen
-	ready := make(chan struct{})
+	ready := &readyState{ch: make(chan struct{})}
 	r.ready = ready
 	r.timedOut.Store(false)
 
 	if !needed {
 		r.rules = nil
 		r.mu.Unlock()
-		close(ready)
+		ready.close()
 		r.run(func() {
 			if cb.OnStatus != nil {
 				cb.OnStatus(nil)
@@ -158,7 +185,7 @@ func (r *Runtime) Reload(needed bool, disabledIDs []string, cb ReloadCallbacks) 
 
 	go func() {
 		defer cancel()
-		defer close(ready)
+		defer ready.close()
 		var sources []Source
 		for _, src := range r.opts.Sources {
 			if !disabled[src.ID] {

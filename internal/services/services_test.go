@@ -361,8 +361,8 @@ func TestLoadAppConfigDefaults(t *testing.T) {
 	if DefaultUserAgentForOS("darwin") != SafariMacUserAgent {
 		t.Fatalf("darwin UA = %q, want SafariMacUserAgent", DefaultUserAgentForOS("darwin"))
 	}
-	if DefaultUserAgentForOS("linux") != LinuxWebKitUserAgent {
-		t.Fatalf("linux UA = %q, want LinuxWebKitUserAgent", DefaultUserAgentForOS("linux"))
+	if DefaultUserAgentForOS("linux") != SafariMacUserAgent {
+		t.Fatalf("linux UA = %q, want SafariMacUserAgent", DefaultUserAgentForOS("linux"))
 	}
 }
 

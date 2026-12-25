@@ -41,6 +41,7 @@ type serviceEntry struct {
 	pid            *ui.Signal[int]
 	rssKB          *ui.Signal[int64]
 	lastActiveAt   time.Time
+	layoutGen      uint64
 	suspendPending bool
 	lifecycle      serviceLifecycle
 }
@@ -114,6 +115,11 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		OpenExternal: func(target string) { _ = mygo.Shell.OpenExternal(target) },
 		ParentWindow: func() *mygo.Window { return app.win },
 		CanLoad:      func() bool { return app.win != nil },
+		SyncHiddenResize: func(view serviceView) {
+			if mv, ok := view.(mygoView); ok {
+				syncHiddenWebViewResize(mv.WebView)
+			}
+		},
 	})
 	app.catalog = newServiceCatalog(app.runtime)
 	app.panels = newPanelState(app.runtime.Snapshot(), cfg, app.runtime.RailEntries())
@@ -446,14 +452,7 @@ func (a *capatazApp) view() {
 						if e == nil {
 							return ""
 						}
-						pidText := "PID n/a"
-						if p := e.pid.Get(); p > 0 {
-							pidText = fmt.Sprintf("PID %d", p)
-							if kb := e.rssKB.Get(); kb > 0 {
-								pidText = fmt.Sprintf("%s (%s)", pidText, services.FormatMB(kb))
-							}
-						}
-						return fmt.Sprintf("%s | %s", pidText, services.ShortURL(e.url.Get(), 64))
+						return formatStatusLeft(e.pid.Get(), e.rssKB.Get(), e.url.Get())
 					}).Style(metaSt)
 					ui.Spacer()
 					ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
@@ -527,6 +526,18 @@ func (a *capatazApp) setupTray() {
 	a.tray = tray
 }
 
+func formatStatusLeft(pid int, svcRSSKB int64, rawURL string) string {
+	short := services.ShortURL(rawURL, 64)
+	if pid > 0 {
+		pidText := fmt.Sprintf("PID %d", pid)
+		if svcRSSKB > 0 {
+			pidText = fmt.Sprintf("%s (%s)", pidText, services.FormatMB(svcRSSKB))
+		}
+		return fmt.Sprintf("%s | %s", pidText, short)
+	}
+	return short
+}
+
 func loadedRowKey(r *serviceRuntime, e *serviceEntry) string {
 	if e == nil {
 		return ""
@@ -595,6 +606,10 @@ func main() {
 	var stopOnce sync.Once
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		app.quitting = true
+		app.adblock.Close()
+		if app.tray != nil {
+			app.tray.Destroy()
+		}
 		stopOnce.Do(func() { close(stopMonitor) })
 	})
 
@@ -622,6 +637,7 @@ func main() {
 			}
 		})
 		app.win.OnBlur(func() { app.cmdHeld.Set(false) })
+		app.win.OnResize(func() { app.runtime.NoteWindowResized() })
 		watchNativeModifier(app)
 		app.setupTray()
 		app.startAdBlock()

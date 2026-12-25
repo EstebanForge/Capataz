@@ -172,3 +172,62 @@ func TestRuntimeDisabledDuringAdblockWaitResetsLifecycle(t *testing.T) {
 		t.Fatalf("disabled service loaded: calls = %d", factory.Calls())
 	}
 }
+
+func TestFormatStatusLeft(t *testing.T) {
+	cases := []struct {
+		name     string
+		pid      int
+		svcRSSKB int64
+		url      string
+		want     string
+	}{
+		{"pid with service rss", 1234, 204800, "https://mail.google.com/", "PID 1234 (200 MB) | https://mail.google.com/"},
+		{"pid without rss", 1234, 0, "https://mail.google.com/", "PID 1234 | https://mail.google.com/"},
+		{"no pid hides PID n/a", 0, 0, "https://mail.google.com/", "https://mail.google.com/"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatStatusLeft(tc.pid, tc.svcRSSKB, tc.url); got != tc.want {
+				t.Fatalf("formatStatusLeft() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestActivateSyncsHiddenServiceAfterWindowResize(t *testing.T) {
+	factory := &fakeViewFactory{}
+	syncs := 0
+	rt := newServiceRuntime([]services.Spec{
+		{ID: "a", Name: "A", URL: "https://a.example.com/"},
+		{ID: "b", Name: "B", URL: "https://b.example.com/"},
+	}, runtimeDeps{
+		Views:            factory,
+		RunOnMain:        func(fn func()) { fn() },
+		SyncHiddenResize: func(serviceView) { syncs++ },
+	})
+
+	a := rt.ByID("a")
+	b := rt.ByID("b")
+	rt.Activate(a)
+	rt.Activate(b)
+	if syncs != 0 {
+		t.Fatalf("syncs before resize = %d, want 0", syncs)
+	}
+
+	rt.NoteWindowResized()
+	rt.Activate(b)
+	if syncs != 0 {
+		t.Fatalf("active service should not need sync after resize, got %d", syncs)
+	}
+
+	rt.Activate(a)
+	if syncs != 1 {
+		t.Fatalf("hidden service should sync once after resize, got %d", syncs)
+	}
+
+	rt.Activate(b)
+	rt.Activate(a)
+	if syncs != 1 {
+		t.Fatalf("second switch without new resize should not sync again, got %d", syncs)
+	}
+}

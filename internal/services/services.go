@@ -124,10 +124,10 @@ func DefaultUserAgent() string {
 }
 
 // DefaultUserAgentForOS returns the default user agent for the given GOOS.
+// WebKitGTK on Linux uses AppleWebKit; reporting an X11+Safari hybrid causes
+// strict web apps such as Discord to stall, so SafariMacUserAgent is kept as
+// the default across platforms unless overridden in config.
 func DefaultUserAgentForOS(goos string) string {
-	if goos == "linux" {
-		return LinuxWebKitUserAgent
-	}
 	return SafariMacUserAgent
 }
 

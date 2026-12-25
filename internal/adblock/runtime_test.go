@@ -52,7 +52,7 @@ func TestMarkTimedOutOnlyCurrentChannel(t *testing.T) {
 	oldReady := r.ReadyChan()
 	newReady := make(chan struct{})
 	r.mu.Lock()
-	r.ready = newReady
+	r.ready = &readyState{ch: newReady}
 	r.mu.Unlock()
 
 	r.MarkTimedOut(oldReady)
@@ -272,5 +272,39 @@ func TestRuntimeReloadPublishesPartialOnDeadline(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("deadline did not publish partial status")
+	}
+}
+
+func TestRuntimeCloseCancelsInFlightAndIsIdempotent(t *testing.T) {
+	started := make(chan struct{})
+	statusCh := make(chan []ListStatus, 1)
+	prepare := func(ctx context.Context, dir string, sources []Source) ([]CompiledList, error) {
+		close(started)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	r := NewRuntime(RuntimeOptions{
+		Sources: []Source{{ID: "easylist", Name: "EasyList"}},
+		Dir:     t.TempDir(),
+		Prepare: prepare,
+		Run:     func(fn func()) { fn() },
+	})
+	r.Reload(true, nil, ReloadCallbacks{OnStatus: func(s []ListStatus) { statusCh <- s }})
+	<-started
+	ready := r.ReadyChan()
+	r.Close()
+	select {
+	case <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("Close did not close the ready channel")
+	}
+	r.Close()
+	if r.Pending() {
+		t.Fatal("Pending should be false after Close")
+	}
+	select {
+	case statuses := <-statusCh:
+		t.Fatalf("cancelled run published status: %+v", statuses)
+	case <-time.After(50 * time.Millisecond):
 	}
 }

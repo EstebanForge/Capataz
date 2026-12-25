@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -194,16 +193,14 @@ type panelState struct {
 	adBlockGlobal bool
 }
 
-func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState {
+func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList *ui.Signal[[]*serviceEntry]) *panelState {
 	firstID := ""
 	if len(entries) > 0 {
 		firstID = entries[0].spec.ID
 	}
-	list := make([]*serviceEntry, len(entries))
-	copy(list, entries)
 	ps := &panelState{
 		selectedID:        ui.NewSignal(firstID),
-		svcList:           ui.NewSignalFunc(list, nil),
+		svcList:           svcList,
 		secretInputs:      make(map[string]*ui.Signal[string]),
 		editName:          ui.NewSignal(""),
 		editURL:           ui.NewSignal(""),
@@ -426,40 +423,39 @@ func (a *capatazApp) selectedPanelEntry() *serviceEntry {
 	return nil
 }
 
-func (a *capatazApp) saveAllSpecs(msg string) {
-	list := a.panels.svcList.Peek()
-	specs := make([]services.Spec, 0, len(list))
-	for _, e := range list {
-		specs = append(specs, e.spec)
+func (a *capatazApp) applyCatalogEffects(eff catalogEffects) {
+	if eff.RevokeTokenID != "" && a.bridge != nil {
+		a.bridge.UnregisterToken(eff.RevokeTokenID)
 	}
-	if err := services.Save(specs); err != nil {
+	if eff.Removed != nil {
+		a.runtime.Unload(eff.Removed)
+	}
+	if eff.DisabledActive {
+		a.runtime.SetActiveID(firstEnabledID(a.runtime.Snapshot()))
+	}
+	if eff.ReloadID != "" {
+		if e := a.runtime.ByID(eff.ReloadID); e != nil && a.runtime.HasView(e) {
+			a.runtime.Unload(e)
+			if !e.spec.Disabled && a.runtime.ActiveID().Peek() == e.spec.ID {
+				a.runtime.EnsureLoaded(e)
+			}
+		}
+	}
+	if eff.RecompileAdblock {
+		a.reloadAdBlock(true)
+	} else {
+		a.applyAdBlockToPages(false)
+	}
+}
+
+func (a *capatazApp) moveService(id string, delta int) {
+	if _, err := a.catalog.Move(id, delta); err != nil {
 		a.status.Set("Save failed: " + err.Error())
 		log.Printf("services save: %v", err)
 		return
 	}
-	a.runtime.ReplaceAll(list)
 	a.refreshMenuLabels()
-	a.status.Set(msg)
-}
-
-func (a *capatazApp) moveService(id string, delta int) {
-	cur := a.panels.svcList.Peek()
-	idx := -1
-	for i, e := range cur {
-		if e.spec.ID == id {
-			idx = i
-			break
-		}
-	}
-	target := idx + delta
-	if idx < 0 || target < 0 || target >= len(cur) {
-		return
-	}
-	next := make([]*serviceEntry, len(cur))
-	copy(next, cur)
-	next[idx], next[target] = next[target], next[idx]
-	a.panels.svcList.Set(next)
-	a.saveAllSpecs("Reordered services (saved to services.json)")
+	a.status.Set("Reordered services (saved to services.json)")
 }
 
 func (a *capatazApp) saveSelectedService() {
@@ -467,8 +463,8 @@ func (a *capatazApp) saveSelectedService() {
 	if e == nil {
 		return
 	}
-	oldSpec := e.spec
-	nextSpec := e.spec
+	oldSpec := a.runtime.Spec(e)
+	nextSpec := oldSpec
 	nextSpec.Name = strings.TrimSpace(a.panels.editName.Peek())
 	if nextSpec.Name == "" {
 		nextSpec.Name = nextSpec.ID
@@ -486,26 +482,15 @@ func (a *capatazApp) saveSelectedService() {
 		v := adBlock
 		nextSpec.AdBlock = &v
 	}
-	if err := nextSpec.ValidateOptions(); err != nil {
+	eff, err := a.catalog.Update(e, nextSpec, a.appCfg.AdBlockEnabled())
+	if err != nil {
 		a.status.Set("Save failed: " + err.Error())
+		log.Printf("services save: %v", err)
 		return
 	}
-	e.spec = nextSpec
-	a.panels.svcList.Set(append([]*serviceEntry(nil), a.panels.svcList.Peek()...))
-	a.saveAllSpecs("Saved " + e.spec.Name + " to services.json")
-	if a.bridge != nil && revokeTokenOnSave(oldSpec, e.spec) {
-		a.bridge.UnregisterToken(e.spec.ID)
-	}
-	if e.spec.Disabled && a.runtime.ActiveID().Peek() == e.spec.ID {
-		a.runtime.SetActiveID(firstEnabledID(a.panels.svcList.Peek()))
-	}
-	if a.runtime.HasView(e) && (e.spec.Disabled || needsReloadOnSave(oldSpec, e.spec)) {
-		a.unloadService(e)
-		if !e.spec.Disabled && a.runtime.ActiveID().Peek() == e.spec.ID {
-			a.ensureLoaded(e)
-		}
-	}
-	a.applyAdBlockToPages(false)
+	a.refreshMenuLabels()
+	a.status.Set("Saved " + nextSpec.Name + " to services.json")
+	a.applyCatalogEffects(eff)
 }
 
 func needsReloadOnSave(old, cur services.Spec) bool {
@@ -567,16 +552,16 @@ func (a *capatazApp) confirmAddService() {
 			spec.Options = opts
 		}
 	}
-	if err := spec.ValidateOptions(); err != nil {
+	entry, _, err := a.catalog.Add(spec)
+	if err != nil {
 		a.status.Set("Add failed: " + err.Error())
+		log.Printf("services save: %v", err)
 		return
 	}
-	entry := a.runtime.Add(spec)
-	next := append(append([]*serviceEntry(nil), a.panels.svcList.Peek()...), entry)
-	a.panels.svcList.Set(next)
 	a.panels.loadEntry(entry)
 	a.panels.addOpen.Set(false)
-	a.saveAllSpecs("Added " + spec.Name + " (saved to services.json)")
+	a.refreshMenuLabels()
+	a.status.Set("Added " + spec.Name + " (saved to services.json)")
 	a.startLoadIcon(entry)
 }
 
@@ -586,47 +571,27 @@ func (a *capatazApp) confirmRemoveService() {
 	if id == "" {
 		return
 	}
-	cur := a.panels.svcList.Peek()
-	next := make([]*serviceEntry, 0, len(cur))
-	var removed *serviceEntry
-	for _, e := range cur {
-		if e.spec.ID == id {
-			removed = e
-			continue
-		}
-		next = append(next, e)
+	_, eff, err := a.catalog.Remove(id, delData)
+	if err != nil {
+		a.status.Set("Save failed: " + err.Error())
+		log.Printf("services save: %v", err)
+		return
 	}
-	a.runtime.Delete(id)
-	if removed != nil {
-		a.unloadService(removed)
-	}
-	a.panels.svcList.Set(next)
 	a.panels.removeOpen.Set(false)
 	a.panels.removeDeleteData.Set(false)
-	if delData {
-		if dir, err := os.UserConfigDir(); err == nil {
-			_ = os.RemoveAll(filepath.Join(dir, "Capataz", "sessions", "svc-"+id))
-		}
-		if dir, err := icons.CachePath(id); err == nil {
-			_ = os.Remove(dir)
-		}
-		if dir, err := icons.ShadowedCachePath(id); err == nil {
-			_ = os.Remove(dir)
-		}
-	}
+	next := a.runtime.Snapshot()
 	if len(next) > 0 {
 		a.panels.loadEntry(next[0])
 	} else {
 		a.panels.selectedID.Set("")
 	}
-	if a.runtime.ActiveID().Peek() == id {
-		a.runtime.SetActiveID(firstEnabledID(next))
-	}
+	a.refreshMenuLabels()
 	msg := "Removed " + id + " from services.json"
 	if delData {
 		msg += " (session data deleted)"
 	}
-	a.saveAllSpecs(msg)
+	a.status.Set(msg)
+	a.applyCatalogEffects(eff)
 }
 
 func (a *capatazApp) panelHeader(title string, right func()) {

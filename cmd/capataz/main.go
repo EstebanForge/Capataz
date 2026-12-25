@@ -60,6 +60,7 @@ type capatazApp struct {
 	bridge       *mods.Bridge
 	appCfg       services.AppConfig
 	runtime      *serviceRuntime
+	catalog      *serviceCatalog
 	adblock      *adblockController
 	cmdHeld      *ui.Signal[bool]
 	menuServices []*mygo.MenuItem
@@ -105,7 +106,8 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		IdleSuspendMins: func() int { return app.appCfg.IdleSuspendMinutes },
 		UserAgent:       func() string { return app.userAgent },
 	})
-	app.panels = newPanelState(app.runtime.Snapshot(), cfg)
+	app.catalog = newServiceCatalog(app.runtime)
+	app.panels = newPanelState(app.runtime.Snapshot(), cfg, app.runtime.RailEntries())
 	app.switcher = newSwitcherState()
 	app.iconLoader = app.loadIcon
 	return app

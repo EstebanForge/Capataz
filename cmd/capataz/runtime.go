@@ -109,9 +109,27 @@ func (r *serviceRuntime) RailEntries() *ui.Signal[[]*serviceEntry] { return r.re
 func (r *serviceRuntime) Loaded() *ui.Signal[[]*serviceEntry]      { return r.reg.loaded }
 func (r *serviceRuntime) ActiveID() *ui.Signal[string]             { return r.reg.activeID }
 func (r *serviceRuntime) SetActiveID(id string)                    { r.reg.activeID.Set(id) }
-func (r *serviceRuntime) View(e *serviceEntry) serviceView         { return r.reg.View(e) }
-func (r *serviceRuntime) HasView(e *serviceEntry) bool             { return r.reg.HasView(e) }
-func (r *serviceRuntime) ViewKey(e *serviceEntry) uint64           { return r.reg.ViewKey(e) }
+func (r *serviceRuntime) Spec(e *serviceEntry) services.Spec {
+	r.reg.mu.Lock()
+	defer r.reg.mu.Unlock()
+	if e == nil {
+		return services.Spec{}
+	}
+	return e.spec
+}
+
+func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
+	if e == nil {
+		return
+	}
+	r.reg.mu.Lock()
+	e.spec = spec
+	r.reg.mu.Unlock()
+}
+
+func (r *serviceRuntime) View(e *serviceEntry) serviceView { return r.reg.View(e) }
+func (r *serviceRuntime) HasView(e *serviceEntry) bool     { return r.reg.HasView(e) }
+func (r *serviceRuntime) ViewKey(e *serviceEntry) uint64   { return r.reg.ViewKey(e) }
 
 func (r *serviceRuntime) NativeView(e *serviceEntry) ui.NativeWebView {
 	if v := r.reg.View(e); v != nil {

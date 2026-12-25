@@ -51,7 +51,7 @@ func (s *shortcutAPI) SetModifierHeld(_ context.Context, held bool) error {
 }
 
 func (a *capatazApp) quickServices() []*serviceEntry {
-	entries := a.runtime.RailEntries().Peek()
+	entries := a.runtime.RailSnapshot()
 	out := make([]*serviceEntry, 0, 10)
 	for _, e := range entries {
 		if e.spec.Disabled {
@@ -67,7 +67,7 @@ func (a *capatazApp) quickServices() []*serviceEntry {
 
 func (a *capatazApp) quickIndex(e *serviceEntry) int {
 	n := 0
-	for _, entry := range a.runtime.RailEntries().Get() {
+	for _, entry := range a.runtime.RailEntries()() {
 		if entry.spec.Disabled {
 			continue
 		}
@@ -341,7 +341,7 @@ func isSubsequence(haystack, needle string) bool {
 }
 
 func (a *capatazApp) selectVisibleIndex(oneBased int) {
-	e := visibleServiceAt(a.runtime.RailEntries().Peek(), oneBased)
+	e := visibleServiceAt(a.runtime.RailSnapshot(), oneBased)
 	if e == nil {
 		return
 	}
@@ -377,7 +377,7 @@ func (a *capatazApp) handleEscape() {
 }
 
 func (a *capatazApp) moveSwitcherSelection(delta int) {
-	items := filterSwitcherItems(a.runtime.RailEntries().Peek(), a.switcher.query.Peek())
+	items := filterSwitcherItems(a.runtime.RailSnapshot(), a.switcher.query.Peek())
 	if len(items) == 0 {
 		a.switcher.selected.Set(0)
 		return
@@ -391,7 +391,7 @@ func (a *capatazApp) moveSwitcherSelection(delta int) {
 }
 
 func (a *capatazApp) confirmSwitcherSelection() {
-	items := filterSwitcherItems(a.runtime.RailEntries().Peek(), a.switcher.query.Peek())
+	items := filterSwitcherItems(a.runtime.RailSnapshot(), a.switcher.query.Peek())
 	if len(items) == 0 {
 		return
 	}
@@ -430,7 +430,7 @@ func (a *capatazApp) quickSwitcherDialog() {
 				a.switcher.selected.Set(0)
 			})
 			ui.WatchFunc(func() []switcherItem {
-				return filterSwitcherItems(a.runtime.RailEntries().Get(), a.switcher.query.Get())
+				return filterSwitcherItems(a.runtime.RailEntries()(), a.switcher.query.Get())
 			}, func(items, _ []switcherItem) {
 				a.switcher.filtered.Set(items)
 			}, nil)

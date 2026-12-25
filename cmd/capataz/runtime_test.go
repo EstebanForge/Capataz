@@ -1,8 +1,8 @@
 package main
 
 import (
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/egoist/mygo"
 
@@ -10,50 +10,73 @@ import (
 )
 
 type fakeViewFactory struct {
+	mu    sync.Mutex
 	calls int
 	view  serviceView
 }
 
 func (f *fakeViewFactory) NewWebView(mygo.WebViewOptions) (serviceView, error) {
+	f.mu.Lock()
 	f.calls++
+	f.mu.Unlock()
 	if f.view != nil {
 		return f.view, nil
 	}
 	return fakeServiceView{}, nil
 }
 
+func (f *fakeViewFactory) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
 type fakeAdblockGate struct {
+	mu       sync.Mutex
 	pending  bool
 	ready    chan struct{}
 	timedOut bool
 }
 
-func (g *fakeAdblockGate) Pending(*serviceEntry, bool) bool { return g.pending }
+func (g *fakeAdblockGate) Pending(*serviceEntry, bool) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pending
+}
 func (g *fakeAdblockGate) ContentRulesFor(*serviceEntry, bool) []*mygo.ContentRules {
 	return nil
 }
-func (g *fakeAdblockGate) ReadyChan() chan struct{}   { return g.ready }
-func (g *fakeAdblockGate) MarkTimedOut(chan struct{}) { g.timedOut = true }
+func (g *fakeAdblockGate) ReadyChan() chan struct{} { return g.ready }
+func (g *fakeAdblockGate) MarkTimedOut(chan struct{}) {
+	g.mu.Lock()
+	g.timedOut = true
+	g.mu.Unlock()
+}
+func (g *fakeAdblockGate) SetPending(v bool) {
+	g.mu.Lock()
+	g.pending = v
+	g.mu.Unlock()
+}
 
 func TestRuntimeDoesNotLoadRemovedServiceAfterAdblockWait(t *testing.T) {
 	ready := make(chan struct{})
+	gate := &fakeAdblockGate{pending: true, ready: ready}
 	factory := &fakeViewFactory{}
+	done := make(chan struct{}, 1)
 	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{
 		Views:     factory,
-		Adblock:   &fakeAdblockGate{pending: true, ready: ready},
-		RunOnMain: func(fn func()) { fn() },
+		Adblock:   gate,
+		RunOnMain: func(fn func()) { fn(); done <- struct{}{} },
 	})
 	entry := rt.ByID("a")
 	rt.EnsureLoaded(entry)
 	rt.Delete("a")
+	gate.SetPending(false)
 	close(ready)
+	<-done
 
-	deadline := time.Now().Add(time.Second)
-	for factory.calls == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if factory.calls != 0 {
-		t.Fatalf("removed service was loaded after adblock wait: factory calls = %d", factory.calls)
+	if factory.Calls() != 0 {
+		t.Fatalf("removed service was loaded after adblock wait: factory calls = %d", factory.Calls())
 	}
 }
 
@@ -68,8 +91,8 @@ func TestRuntimeEnsureLoadedUsesViewSeam(t *testing.T) {
 	})
 	entry := rt.ByID("a")
 	rt.Activate(entry)
-	if factory.calls != 1 {
-		t.Fatalf("factory calls = %d, want 1", factory.calls)
+	if factory.Calls() != 1 {
+		t.Fatalf("factory calls = %d, want 1", factory.Calls())
 	}
 	if rt.Active() != entry {
 		t.Fatal("Activate did not set active service")
@@ -82,5 +105,44 @@ func TestRuntimeEnsureLoadedUsesViewSeam(t *testing.T) {
 	}
 	if len(statuses) == 0 {
 		t.Fatal("no status update")
+	}
+}
+
+func TestPermissionGranted(t *testing.T) {
+	if !permissionGranted([]mygo.Permission{mygo.PermissionCamera}) {
+		t.Fatal("camera should be granted")
+	}
+	if !permissionGranted([]mygo.Permission{mygo.PermissionMicrophone, mygo.PermissionNotifications}) {
+		t.Fatal("microphone and notifications should be granted")
+	}
+	if permissionGranted([]mygo.Permission{mygo.PermissionGeolocation}) {
+		t.Fatal("geolocation should not be granted")
+	}
+}
+
+func TestRuntimeLoadingKeyedByEntry(t *testing.T) {
+	rt := newServiceRuntime(nil, runtimeDeps{})
+	first := rt.Add(services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
+	if !rt.BeginLoading(first) {
+		t.Fatal("first entry should begin loading")
+	}
+	rt.Delete("a")
+	second := rt.Add(services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
+	if !rt.BeginLoading(second) {
+		t.Fatal("re-added entry with same ID should begin loading")
+	}
+}
+
+func TestRuntimeCanLoadFalseIsSilent(t *testing.T) {
+	factory := &fakeViewFactory{}
+	var statuses []string
+	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{
+		Views:   factory,
+		CanLoad: func() bool { return false },
+		Status:  func(msg string) { statuses = append(statuses, msg) },
+	})
+	rt.EnsureLoaded(rt.ByID("a"))
+	if factory.Calls() != 0 || len(statuses) != 0 {
+		t.Fatalf("CanLoad false: calls=%d statuses=%v, want silent", factory.Calls(), statuses)
 	}
 }

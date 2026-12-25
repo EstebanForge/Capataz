@@ -28,6 +28,8 @@ type serviceEntry struct {
 	viewGen        uint64
 	icon           *ui.Signal[ui.ImageSource]
 	title          *ui.Signal[string]
+	name           *ui.Signal[string]
+	disabled       *ui.Signal[bool]
 	url            *ui.Signal[string]
 	unread         *ui.Signal[int]
 	suspended      *ui.Signal[bool]
@@ -72,7 +74,7 @@ type capatazApp struct {
 	navigated    *ui.Signal[int]
 	status       *ui.Signal[string]
 	quitting     bool
-	iconLoader   func(*serviceEntry)
+	iconLoader   func(*serviceEntry, services.Spec)
 }
 
 func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
@@ -109,6 +111,7 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		},
 		OpenExternal: func(target string) { _ = mygo.Shell.OpenExternal(target) },
 		ParentWindow: func() *mygo.Window { return app.win },
+		CanLoad:      func() bool { return app.win != nil },
 	})
 	app.catalog = newServiceCatalog(app.runtime)
 	app.panels = newPanelState(app.runtime.Snapshot(), cfg, app.runtime.RailEntries())
@@ -154,25 +157,26 @@ func (a *capatazApp) startLoadIcon(e *serviceEntry) {
 	if a.iconLoader == nil || e == nil {
 		return
 	}
-	go a.iconLoader(e)
+	spec := a.runtime.Spec(e)
+	go a.iconLoader(e, spec)
 }
 
-func (a *capatazApp) loadIcon(e *serviceEntry) {
+func (a *capatazApp) loadIcon(e *serviceEntry, spec services.Spec) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	data, err := icons.FetchShadowed(ctx, e.spec.ID, e.spec.ResolvedURL())
+	data, err := icons.FetchShadowed(ctx, spec.ID, spec.ResolvedURL())
 	if err != nil {
-		log.Printf("service=%s event=icon_missing err=%v", e.spec.ID, err)
+		log.Printf("service=%s event=icon_missing err=%v", spec.ID, err)
 		return
 	}
 	mygo.RunOnMain(func() {
 		src, err := ui.DecodeImage(data)
 		if err != nil {
-			log.Printf("service=%s event=icon_decode err=%v", e.spec.ID, err)
+			log.Printf("service=%s event=icon_decode err=%v", spec.ID, err)
 			return
 		}
 		e.icon.Set(src)
-		log.Printf("service=%s event=icon_loaded bytes=%d", e.spec.ID, len(data))
+		log.Printf("service=%s event=icon_loaded bytes=%d", spec.ID, len(data))
 	})
 }
 
@@ -183,8 +187,8 @@ func (a *capatazApp) iconButton(e *serviceEntry) {
 		})
 		ui.Box().Style(iconWrapSt).Children(func() {
 			ui.Box().Focusable().Role(ui.RoleButton).
-				Label(e.spec.Name).
-				Tooltip(e.spec.Name).
+				Label(func() string { return e.name.Get() }).
+				Tooltip(func() string { return e.name.Get() }).
 				TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 10}).
 				Style(s.Dynamic(func() s.Attr {
 					if a.runtime.ActiveID().Get() == e.spec.ID {
@@ -197,7 +201,7 @@ func (a *capatazApp) iconButton(e *serviceEntry) {
 					ui.Show(func() bool { return e.icon.Get() != nil }, func() {
 						ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(30), s.Height(30))
 					}, func() {
-						ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
+						ui.Text(func() string { return initial(e.name.Get()) }).Style(s.FontSize(16), s.FontWeight(s.Bold))
 					})
 				})
 			ui.Show(func() bool { return a.cmdHeld.Get() && a.quickIndex(e) > 0 }, func() {
@@ -287,7 +291,7 @@ func (a *capatazApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 		return s.Of(s.Width(width), s.Padding(top, 0, 12, 0))
 	})).Children(func() {
 		ui.For(a.runtime.RailEntries(), func(e *serviceEntry) string { return e.spec.ID }, func(entry *serviceEntry) {
-			ui.Show(func() bool { return !entry.spec.Disabled }, func() {
+			ui.Show(func() bool { return !entry.disabled.Get() }, func() {
 				a.iconButton(entry)
 			})
 		})
@@ -419,7 +423,7 @@ func (a *capatazApp) view() {
 							if e == nil {
 								return ""
 							}
-							return e.spec.Name
+							return e.name.Get()
 						}).Style(serviceTitleSt)
 					})
 				})
@@ -556,10 +560,7 @@ func main() {
 			mods.NewStore(filepath.Join(cfgDir, "Capataz", "storage")),
 			func(serviceID string, count int) {
 				mygo.RunOnMain(func() {
-					if e := app.runtime.ByID(serviceID); e != nil {
-						e.unread.Set(count)
-						app.updateTraySummary()
-					}
+					app.runtime.SetUnread(serviceID, count)
 				})
 			},
 			func(serviceID string, req mods.NotifyRequest) {

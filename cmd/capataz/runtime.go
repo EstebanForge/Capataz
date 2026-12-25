@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -77,13 +78,20 @@ type runtimeDeps struct {
 	OnNavigated     func()
 	OpenExternal    func(string)
 	ParentWindow    func() *mygo.Window
+	CanLoad         func() bool
 }
 
 // serviceRuntime is the deep module that owns Service state: entries, the
 // lifecycle FSM, view ownership, pending loads, suspend/resume, and activity.
 type serviceRuntime struct {
-	reg  *serviceRegistry
-	deps runtimeDeps
+	mu          sync.Mutex
+	entries     []*serviceEntry
+	byID        map[string]*serviceEntry
+	loading     map[*serviceEntry]bool
+	railEntries *ui.Signal[[]*serviceEntry]
+	loaded      *ui.Signal[[]*serviceEntry]
+	activeID    *ui.Signal[string]
+	deps        runtimeDeps
 }
 
 func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime {
@@ -108,23 +116,55 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 	if deps.LoadMod == nil {
 		deps.LoadMod = mods.LoadForService
 	}
-	return &serviceRuntime{reg: newServiceRegistry(specs), deps: deps}
+	rt := &serviceRuntime{
+		byID:    make(map[string]*serviceEntry, len(specs)),
+		loading: make(map[*serviceEntry]bool),
+		loaded:  ui.NewSignalFunc[[]*serviceEntry](nil, nil),
+		deps:    deps,
+	}
+	entries := make([]*serviceEntry, 0, len(specs))
+	for _, spec := range specs {
+		entries = append(entries, rt.Add(spec))
+	}
+	rt.entries = entries
+	rt.railEntries = ui.NewSignalFunc(append([]*serviceEntry(nil), entries...), nil)
+	activeID := ""
+	for _, e := range entries {
+		if !e.spec.Disabled {
+			activeID = e.spec.ID
+			break
+		}
+	}
+	rt.activeID = ui.NewSignal(activeID)
+	return rt
 }
 
-func (r *serviceRuntime) Snapshot() []*serviceEntry                { return r.reg.Snapshot() }
-func (r *serviceRuntime) ByID(id string) *serviceEntry             { return r.reg.ByID(id) }
-func (r *serviceRuntime) Active() *serviceEntry                    { return r.reg.Active() }
-func (r *serviceRuntime) Add(spec services.Spec) *serviceEntry     { return r.reg.Add(spec) }
-func (r *serviceRuntime) Delete(id string)                         { r.reg.Delete(id) }
-func (r *serviceRuntime) ReplaceAll(list []*serviceEntry)          { r.reg.ReplaceAll(list) }
-func (r *serviceRuntime) AllocID(base string) string               { return r.reg.AllocID(base) }
-func (r *serviceRuntime) RailEntries() *ui.Signal[[]*serviceEntry] { return r.reg.railEntries }
-func (r *serviceRuntime) Loaded() *ui.Signal[[]*serviceEntry]      { return r.reg.loaded }
-func (r *serviceRuntime) ActiveID() *ui.Signal[string]             { return r.reg.activeID }
-func (r *serviceRuntime) SetActiveID(id string)                    { r.reg.activeID.Set(id) }
+func (r *serviceRuntime) RailEntries() func() []*serviceEntry { return r.railEntries.Get }
+func (r *serviceRuntime) RailSnapshot() []*serviceEntry       { return r.railEntries.Peek() }
+func (r *serviceRuntime) Loaded() *ui.Signal[[]*serviceEntry] { return r.loaded }
+func (r *serviceRuntime) ActiveID() ui.Reader[string]         { return r.activeID }
+func (r *serviceRuntime) SetActiveID(id string)               { r.activeID.Set(id) }
+
+func (r *serviceRuntime) RevokeToken(id string) {
+	if b := r.bridge(); b != nil {
+		b.UnregisterToken(id)
+	}
+}
+
+func (r *serviceRuntime) SetUnread(serviceID string, count int) {
+	e := r.ByID(serviceID)
+	if e == nil {
+		return
+	}
+	e.unread.Set(count)
+	if r.deps.OnUnreadChanged != nil {
+		r.deps.OnUnreadChanged()
+	}
+}
+
+// Spec and UpdateSpec follow the main-thread ownership rule: Service specs are
+// read and written on the main thread only.
 func (r *serviceRuntime) Spec(e *serviceEntry) services.Spec {
-	r.reg.mu.Lock()
-	defer r.reg.mu.Unlock()
 	if e == nil {
 		return services.Spec{}
 	}
@@ -135,17 +175,13 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 	if e == nil {
 		return
 	}
-	r.reg.mu.Lock()
 	e.spec = spec
-	r.reg.mu.Unlock()
+	e.name.Set(spec.Name)
+	e.disabled.Set(spec.Disabled)
 }
 
-func (r *serviceRuntime) View(e *serviceEntry) serviceView { return r.reg.View(e) }
-func (r *serviceRuntime) HasView(e *serviceEntry) bool     { return r.reg.HasView(e) }
-func (r *serviceRuntime) ViewKey(e *serviceEntry) uint64   { return r.reg.ViewKey(e) }
-
 func (r *serviceRuntime) NativeView(e *serviceEntry) ui.NativeWebView {
-	if v := r.reg.View(e); v != nil {
+	if v := r.View(e); v != nil {
 		return v.Native()
 	}
 	return nil
@@ -155,12 +191,15 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	if e == nil || r.deps.Views == nil {
 		return
 	}
-	if r.reg.HasView(e) {
+	if r.deps.CanLoad != nil && !r.deps.CanLoad() {
+		return
+	}
+	if r.HasView(e) {
 		return
 	}
 
 	if r.deps.Adblock != nil && r.deps.Adblock.Pending(e, r.deps.AdBlockEnabled()) {
-		if !r.reg.BeginLoading(e.spec.ID) {
+		if !r.BeginLoading(e) {
 			return
 		}
 		e.applyLifecycle(eventAdBlockWaitStarted)
@@ -172,8 +211,8 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 				r.deps.Adblock.MarkTimedOut(readyCh)
 			}
 			r.deps.RunOnMain(func() {
-				r.reg.EndLoading(e.spec.ID)
-				if r.reg.ByID(e.spec.ID) != e || e.spec.Disabled {
+				r.EndLoading(e)
+				if r.ByID(e.spec.ID) != e || e.spec.Disabled {
 					return
 				}
 				r.EnsureLoaded(e)
@@ -242,10 +281,10 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	}
 
 	page := view.Page()
-	r.reg.SetView(e, view)
+	r.setView(e, view)
 	r.TouchActivity(e, r.deps.Now())
 	e.applyLifecycle(eventWebViewCreated)
-	r.reg.MarkLoaded(e)
+	r.MarkLoaded(e)
 	if page != nil {
 		r.wirePage(e, page, mod)
 	}
@@ -299,13 +338,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		return nil
 	})
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		grant := false
-		for _, perm := range req.Permissions {
-			switch perm {
-			case mygo.PermissionCamera, mygo.PermissionMicrophone, mygo.PermissionNotifications:
-				grant = true
-			}
-		}
+		grant := permissionGranted(req.Permissions)
 		log.Printf("service=%s event=permission origin=%s kinds=%v granted=%v", e.spec.ID, req.Origin, req.Permissions, grant)
 		r.deps.Status(fmt.Sprintf("%s permission %v from %s: %v", e.spec.Name, req.Permissions, req.Origin, grant))
 		return grant
@@ -349,6 +382,16 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 	})
 }
 
+func permissionGranted(perms []mygo.Permission) bool {
+	for _, perm := range perms {
+		switch perm {
+		case mygo.PermissionCamera, mygo.PermissionMicrophone, mygo.PermissionNotifications:
+			return true
+		}
+	}
+	return false
+}
+
 func (r *serviceRuntime) parentWindow() *mygo.Window {
 	if r.deps.ParentWindow == nil {
 		return nil
@@ -360,7 +403,7 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 	if e == nil {
 		return
 	}
-	view := r.reg.TakeView(e)
+	view := r.TakeView(e)
 	var page *mygo.Page
 	if view != nil {
 		page = view.Page()
@@ -371,7 +414,7 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 			b.UnregisterPage(page)
 		}
 	}
-	r.reg.MarkUnloaded(e)
+	r.MarkUnloaded(e)
 	e.pid.Set(0)
 	e.rssKB.Set(0)
 	e.audible.Set(false)
@@ -386,10 +429,10 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 		return
 	}
 	now := r.deps.Now()
-	if prev := r.Active(); prev != nil && prev != e {
+	if prev := r.activePeek(); prev != nil && prev != e {
 		r.TouchActivity(prev, now)
 	}
-	r.reg.activeID.Set(e.spec.ID)
+	r.activeID.Set(e.spec.ID)
 	r.TouchActivity(e, now)
 	if r.deps.OnActivated != nil {
 		r.deps.OnActivated()
@@ -398,7 +441,7 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 		r.Unload(e)
 	}
 	r.EnsureLoaded(e)
-	view := r.reg.View(e)
+	view := r.View(e)
 	if view != nil && e.lifecycle.State() == serviceSuspended {
 		view.Page().Resume()
 		e.applyLifecycle(eventServiceResumed)
@@ -410,28 +453,32 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 }
 
 func (r *serviceRuntime) CanNav(fn func(*mygo.Page) bool) bool {
-	e := r.Active()
-	view := r.reg.View(e)
+	e := r.activePeek()
+	view := r.View(e)
 	return e != nil && view != nil && fn(view.Page())
 }
 
 func (r *serviceRuntime) DoActive(fn func(*mygo.Page)) {
-	e := r.Active()
-	if view := r.reg.View(e); view != nil {
+	e := r.activePeek()
+	if view := r.View(e); view != nil {
 		fn(view.Page())
 	}
 }
 
+func (r *serviceRuntime) activePeek() *serviceEntry {
+	return r.ByID(r.activeID.Peek())
+}
+
 func (r *serviceRuntime) ReloadActive() {
-	e := ui.Untrack(func() *serviceEntry { return r.Active() })
+	e := r.activePeek()
 	if e == nil {
 		return
 	}
-	view := r.reg.View(e)
+	view := r.View(e)
 	if e.lifecycle.State() == serviceCrashed || view == nil {
 		r.Unload(e)
 		r.EnsureLoaded(e)
-		if v := r.reg.View(e); v != nil {
+		if v := r.View(e); v != nil {
 			v.Focus()
 		}
 		return
@@ -440,7 +487,7 @@ func (r *serviceRuntime) ReloadActive() {
 }
 
 func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
-	view := r.reg.View(e)
+	view := r.View(e)
 	if e == nil || view == nil {
 		return
 	}
@@ -468,7 +515,7 @@ func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
 }
 
 func (r *serviceRuntime) ToggleMute(e *serviceEntry) {
-	view := r.reg.View(e)
+	view := r.View(e)
 	if e == nil || view == nil {
 		return
 	}
@@ -481,9 +528,9 @@ func (r *serviceRuntime) TouchActivity(e *serviceEntry, now time.Time) {
 	if e == nil {
 		return
 	}
-	r.reg.mu.Lock()
+	r.mu.Lock()
 	e.lastActiveAt = now
-	r.reg.mu.Unlock()
+	r.mu.Unlock()
 }
 
 func (r *serviceRuntime) IdleSuspendCandidates(now time.Time, idleMinutes int) []*serviceEntry {
@@ -494,11 +541,11 @@ func (r *serviceRuntime) IdleSuspendCandidates(now time.Time, idleMinutes int) [
 		idleMinutes = services.MaxIdleSuspendMinutes
 	}
 	threshold := time.Duration(idleMinutes) * time.Minute
-	activeID := r.reg.activeID.Peek()
-	entries := r.reg.Snapshot()
+	activeID := r.activeID.Peek()
+	entries := r.Snapshot()
 	var candidates []*serviceEntry
-	r.reg.mu.Lock()
-	defer r.reg.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, e := range entries {
 		if e == nil || e.spec.ID == activeID || e.view == nil {
 			continue
@@ -514,7 +561,7 @@ func (r *serviceRuntime) IdleSuspendCandidates(now time.Time, idleMinutes int) [
 }
 
 func (r *serviceRuntime) PollResourcesAndIdle(now time.Time) {
-	for _, e := range r.reg.Snapshot() {
+	for _, e := range r.Snapshot() {
 		pid := e.pid.Peek()
 		if pid <= 0 {
 			continue
@@ -525,20 +572,20 @@ func (r *serviceRuntime) PollResourcesAndIdle(now time.Time) {
 	}
 	for _, e := range r.IdleSuspendCandidates(now, r.deps.IdleSuspendMins()) {
 		entry := e
-		view := r.reg.View(entry)
-		if view == nil || !r.reg.BeginSuspend(entry) {
+		view := r.View(entry)
+		if view == nil || !r.BeginSuspend(entry) {
 			continue
 		}
 		view.Page().Suspend(func(err error) {
-			defer r.reg.EndSuspend(entry)
+			defer r.EndSuspend(entry)
 			if err != nil {
 				log.Printf("service=%s event=idle_suspend_failed err=%v", entry.spec.ID, err)
 				return
 			}
-			if r.reg.View(entry) != view {
+			if r.View(entry) != view {
 				return
 			}
-			if r.reg.activeID.Peek() == entry.spec.ID {
+			if r.activeID.Peek() == entry.spec.ID {
 				view.Page().Resume()
 				return
 			}
@@ -566,7 +613,7 @@ func (r *serviceRuntime) StartResourceMonitor(stop <-chan struct{}) {
 }
 
 func (r *serviceRuntime) ReloadLoaded() {
-	loaded := append([]*serviceEntry(nil), r.reg.loaded.Peek()...)
+	loaded := append([]*serviceEntry(nil), r.loaded.Peek()...)
 	for _, e := range loaded {
 		r.Unload(e)
 	}
@@ -575,14 +622,168 @@ func (r *serviceRuntime) ReloadLoaded() {
 			continue
 		}
 		r.EnsureLoaded(e)
-		if view := r.reg.View(e); view != nil && r.reg.activeID.Peek() == e.spec.ID {
+		if view := r.View(e); view != nil && r.activeID.Peek() == e.spec.ID {
 			view.Focus()
 		}
 	}
 }
 
-func (r *serviceRuntime) SetView(e *serviceEntry, view serviceView) { r.reg.SetView(e, view) }
-func (r *serviceRuntime) MarkLoaded(e *serviceEntry)                { r.reg.MarkLoaded(e) }
-func (r *serviceRuntime) MarkUnloaded(e *serviceEntry)              { r.reg.MarkUnloaded(e) }
-func (r *serviceRuntime) BeginLoading(id string) bool               { return r.reg.BeginLoading(id) }
-func (r *serviceRuntime) EndLoading(id string)                      { r.reg.EndLoading(id) }
+func (r *serviceRuntime) Add(spec services.Spec) *serviceEntry {
+	entry := &serviceEntry{
+		spec:      spec,
+		session:   mygo.NewSession(spec.SessionName()),
+		icon:      ui.NewSignal[ui.ImageSource](nil),
+		title:     ui.NewSignal(spec.Name),
+		name:      ui.NewSignal(spec.Name),
+		disabled:  ui.NewSignal(spec.Disabled),
+		url:       ui.NewSignal(spec.ResolvedURL()),
+		unread:    ui.NewSignal(0),
+		suspended: ui.NewSignal(false),
+		crashed:   ui.NewSignal(false),
+		muted:     ui.NewSignal(false),
+		audible:   ui.NewSignal(false),
+		pid:       ui.NewSignal(0),
+		rssKB:     ui.NewSignal(int64(0)),
+	}
+	r.mu.Lock()
+	r.byID[spec.ID] = entry
+	r.mu.Unlock()
+	return entry
+}
+
+func (r *serviceRuntime) ByID(id string) *serviceEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.byID[id]
+}
+
+func (r *serviceRuntime) Active() *serviceEntry {
+	return r.ByID(r.activeID.Get())
+}
+
+func (r *serviceRuntime) Snapshot() []*serviceEntry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]*serviceEntry(nil), r.entries...)
+}
+
+func (r *serviceRuntime) ReplaceAll(list []*serviceEntry) {
+	r.mu.Lock()
+	r.entries = append([]*serviceEntry(nil), list...)
+	r.mu.Unlock()
+	r.railEntries.Set(append([]*serviceEntry(nil), list...))
+}
+
+func (r *serviceRuntime) Delete(id string) {
+	r.mu.Lock()
+	delete(r.byID, id)
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) AllocID(base string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := base
+	for i := 2; ; i++ {
+		if _, exists := r.byID[id]; !exists {
+			return id
+		}
+		id = fmt.Sprintf("%s-%d", base, i)
+	}
+}
+
+func (r *serviceRuntime) BeginLoading(e *serviceEntry) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e == nil || r.loading[e] {
+		return false
+	}
+	r.loading[e] = true
+	return true
+}
+
+func (r *serviceRuntime) EndLoading(e *serviceEntry) {
+	r.mu.Lock()
+	delete(r.loading, e)
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) setView(e *serviceEntry, view serviceView) {
+	r.mu.Lock()
+	e.view = view
+	e.viewGen++
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) TakeView(e *serviceEntry) serviceView {
+	r.mu.Lock()
+	view := e.view
+	e.view = nil
+	e.viewGen++
+	r.mu.Unlock()
+	return view
+}
+
+func (r *serviceRuntime) HasView(e *serviceEntry) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return e != nil && e.view != nil
+}
+
+func (r *serviceRuntime) BeginSuspend(e *serviceEntry) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e == nil || e.suspendPending {
+		return false
+	}
+	e.suspendPending = true
+	return true
+}
+
+func (r *serviceRuntime) EndSuspend(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	r.mu.Lock()
+	e.suspendPending = false
+	r.mu.Unlock()
+}
+
+func (r *serviceRuntime) View(e *serviceEntry) serviceView {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e == nil {
+		return nil
+	}
+	return e.view
+}
+
+func (r *serviceRuntime) ViewKey(e *serviceEntry) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e == nil {
+		return 0
+	}
+	return e.viewGen
+}
+
+func (r *serviceRuntime) MarkLoaded(e *serviceEntry) {
+	r.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
+		out := make([]*serviceEntry, len(cur)+1)
+		copy(out, cur)
+		out[len(cur)] = e
+		return out
+	})
+}
+
+func (r *serviceRuntime) MarkUnloaded(e *serviceEntry) {
+	r.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
+		out := make([]*serviceEntry, 0, len(cur))
+		for _, item := range cur {
+			if item.spec.ID != e.spec.ID {
+				out = append(out, item)
+			}
+		}
+		return out
+	})
+}

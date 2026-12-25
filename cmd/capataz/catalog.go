@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -16,6 +17,7 @@ type catalogEffects struct {
 	DisabledActive   bool
 	RecompileAdblock bool
 	Removed          *serviceEntry
+	DeleteDataID     string
 }
 
 // serviceCatalog is the transaction module for configured Services: it
@@ -48,11 +50,22 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 	old := c.runtime.Spec(e)
 	list := c.runtime.Snapshot()
 	specs := make([]services.Spec, 0, len(list))
+	oldNeeded, newNeeded := false, false
 	for _, item := range list {
+		oldSpec := c.runtime.Spec(item)
+		if oldSpec.EffectiveAdBlock(globalAdblock) {
+			oldNeeded = true
+		}
 		if item == e {
 			specs = append(specs, next)
+			if next.EffectiveAdBlock(globalAdblock) {
+				newNeeded = true
+			}
 		} else {
-			specs = append(specs, c.runtime.Spec(item))
+			specs = append(specs, oldSpec)
+			if oldSpec.EffectiveAdBlock(globalAdblock) {
+				newNeeded = true
+			}
 		}
 	}
 	if err := c.save(specs); err != nil {
@@ -69,28 +82,28 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 	if next.Disabled && c.runtime.ActiveID().Peek() == next.ID {
 		eff.DisabledActive = true
 	}
-	if old.EffectiveAdBlock(globalAdblock) != next.EffectiveAdBlock(globalAdblock) {
+	if !oldNeeded && newNeeded {
 		eff.RecompileAdblock = true
 	}
 	return eff, nil
 }
 
-func (c *serviceCatalog) Add(spec services.Spec) (*serviceEntry, catalogEffects, error) {
+func (c *serviceCatalog) Add(spec services.Spec) (*serviceEntry, error) {
 	if err := spec.ValidateOptions(); err != nil {
-		return nil, catalogEffects{}, err
+		return nil, err
 	}
 	list := c.runtime.Snapshot()
 	specs := c.specs(list)
 	specs = append(specs, spec)
 	if err := c.save(specs); err != nil {
-		return nil, catalogEffects{}, err
+		return nil, err
 	}
 	entry := c.runtime.Add(spec)
 	c.runtime.ReplaceAll(append(list, entry))
-	return entry, catalogEffects{}, nil
+	return entry, nil
 }
 
-func (c *serviceCatalog) Remove(id string, deleteData bool) (*serviceEntry, catalogEffects, error) {
+func (c *serviceCatalog) Remove(id string, deleteData bool) (catalogEffects, error) {
 	list := c.runtime.Snapshot()
 	next := make([]*serviceEntry, 0, len(list))
 	var removed *serviceEntry
@@ -102,33 +115,25 @@ func (c *serviceCatalog) Remove(id string, deleteData bool) (*serviceEntry, cata
 		next = append(next, e)
 	}
 	if removed == nil {
-		return nil, catalogEffects{}, fmt.Errorf("catalog: unknown service %q", id)
+		return catalogEffects{}, fmt.Errorf("catalog: unknown service %q", id)
 	}
 	specs := c.specs(next)
 	if err := c.save(specs); err != nil {
-		return nil, catalogEffects{}, err
+		return catalogEffects{}, err
 	}
 	c.runtime.Delete(id)
 	c.runtime.ReplaceAll(next)
+	eff := catalogEffects{Removed: removed}
 	if deleteData {
-		if dir, err := os.UserConfigDir(); err == nil {
-			_ = os.RemoveAll(filepath.Join(dir, "Capataz", "sessions", "svc-"+id))
-		}
-		if dir, err := icons.CachePath(id); err == nil {
-			_ = os.Remove(dir)
-		}
-		if dir, err := icons.ShadowedCachePath(id); err == nil {
-			_ = os.Remove(dir)
-		}
+		eff.DeleteDataID = id
 	}
-	eff := catalogEffects{RevokeTokenID: id, Removed: removed}
 	if c.runtime.ActiveID().Peek() == id {
 		eff.DisabledActive = true
 	}
-	return removed, eff, nil
+	return eff, nil
 }
 
-func (c *serviceCatalog) Move(id string, delta int) (catalogEffects, error) {
+func (c *serviceCatalog) Move(id string, delta int) error {
 	list := c.runtime.Snapshot()
 	idx := -1
 	for i, e := range list {
@@ -139,13 +144,69 @@ func (c *serviceCatalog) Move(id string, delta int) (catalogEffects, error) {
 	}
 	target := idx + delta
 	if idx < 0 || target < 0 || target >= len(list) {
-		return catalogEffects{}, nil
+		return nil
 	}
 	next := append([]*serviceEntry(nil), list...)
 	next[idx], next[target] = next[target], next[idx]
 	if err := c.save(c.specs(next)); err != nil {
-		return catalogEffects{}, err
+		return err
 	}
 	c.runtime.ReplaceAll(next)
-	return catalogEffects{}, nil
+	return nil
+}
+
+func firstEnabledEntry(entries []*serviceEntry) *serviceEntry {
+	for _, e := range entries {
+		if e != nil && !e.spec.Disabled {
+			return e
+		}
+	}
+	return nil
+}
+
+// Apply performs the side effects of a committed catalog edit. The only
+// external policy it delegates is whether ad blocking must recompile.
+func (c *serviceCatalog) Apply(eff catalogEffects, applyAdblock func(recompile bool)) {
+	if eff.RevokeTokenID != "" {
+		c.runtime.RevokeToken(eff.RevokeTokenID)
+	}
+	if eff.Removed != nil {
+		c.runtime.Unload(eff.Removed)
+	}
+	if eff.DeleteDataID != "" {
+		id := eff.DeleteDataID
+		if dir, err := os.UserConfigDir(); err == nil {
+			if err := os.RemoveAll(filepath.Join(dir, "Capataz", "sessions", "svc-"+id)); err != nil {
+				log.Printf("service=%s event=session_delete_error err=%v", id, err)
+			}
+		}
+		if dir, err := icons.CachePath(id); err == nil {
+			if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+				log.Printf("service=%s event=icon_delete_error err=%v", id, err)
+			}
+		}
+		if dir, err := icons.ShadowedCachePath(id); err == nil {
+			if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+				log.Printf("service=%s event=shadow_delete_error err=%v", id, err)
+			}
+		}
+	}
+	if eff.DisabledActive {
+		if next := firstEnabledEntry(c.runtime.Snapshot()); next != nil {
+			c.runtime.Activate(next)
+		} else {
+			c.runtime.SetActiveID("")
+		}
+	}
+	if eff.ReloadID != "" {
+		if e := c.runtime.ByID(eff.ReloadID); e != nil && c.runtime.HasView(e) {
+			c.runtime.Unload(e)
+			if !e.spec.Disabled && c.runtime.ActiveID().Peek() == e.spec.ID {
+				c.runtime.EnsureLoaded(e)
+			}
+		}
+	}
+	if applyAdblock != nil {
+		applyAdblock(eff.RecompileAdblock)
+	}
 }

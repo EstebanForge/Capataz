@@ -68,7 +68,7 @@ func TestServiceDetailPaneFollowsSelection(t *testing.T) {
 	mustShow(t, tt.Texts(), "Session: svc-alpha")
 	mustNotShow(t, tt.Texts(), "Session: svc-beta")
 
-	app.panels.loadEntry(app.panels.svcList.Peek()[1])
+	app.panels.loadEntry(app.panels.svcList()[1])
 	tt.Advance(100 * time.Millisecond)
 
 	texts := tt.Texts()
@@ -268,14 +268,14 @@ func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {
 
 	gmail := app.runtime.ByID("gmail")
 	if gmail == nil {
-		t.Fatalf("first gmail add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
+		t.Fatalf("first gmail add did not use the canonical preset ID; list: %v", app.panels.svcList())
 	}
 	if got := gmail.session.Name(); got != "svc-gmail" {
 		t.Errorf("gmail session = %q, want svc-gmail", got)
 	}
 	harvest := app.runtime.ByID("harvest")
 	if harvest == nil {
-		t.Fatalf("harvest add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
+		t.Fatalf("harvest add did not use the canonical preset ID; list: %v", app.panels.svcList())
 	}
 	if got := harvest.session.Name(); got != "svc-harvest" {
 		t.Errorf("harvest session = %q, want svc-harvest", got)
@@ -294,7 +294,7 @@ func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {
 	// the canonical preset ID when the preset wins over slugify(name).
 	asana := app.runtime.ByID("asana-harvest")
 	if asana == nil {
-		t.Fatalf("asana add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
+		t.Fatalf("asana add did not use the canonical preset ID; list: %v", app.panels.svcList())
 	}
 	if got := asana.session.Name(); got != "svc-asana-harvest" {
 		t.Errorf("asana session = %q, want svc-asana-harvest", got)
@@ -466,7 +466,7 @@ func TestHideOrRemoveActiveSwitchesToNextEnabled(t *testing.T) {
 		services.Spec{ID: "hidden", Name: "Hidden", URL: "https://hidden.example.com/", Disabled: true},
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
-	app.runtime.ActiveID().Set("gmail")
+	app.runtime.SetActiveID("gmail")
 	app.panels.loadEntry(app.runtime.ByID("gmail"))
 	app.panels.editEnabled.Set(false)
 	app.saveSelectedService()

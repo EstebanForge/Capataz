@@ -313,3 +313,11 @@ func (a *capatazApp) applyAdBlockToPages(reload bool) {
 		})
 	}
 }
+
+func (a *capatazApp) applyAdblockChange(recompile bool) {
+	if recompile {
+		a.reloadAdBlock(true)
+		return
+	}
+	a.applyAdBlockToPages(false)
+}

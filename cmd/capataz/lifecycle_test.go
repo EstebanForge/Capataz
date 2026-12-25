@@ -112,7 +112,7 @@ func TestIdleSuspendCandidates(t *testing.T) {
 	dummyView := fakeServiceView{}
 	for _, id := range []string{"active", "idle-below", "idle-exact", "idle-over", "audible", "suspended"} {
 		e := app.runtime.ByID(id)
-		app.runtime.SetView(e, dummyView)
+		app.runtime.setView(e, dummyView)
 		e.applyLifecycle(eventWebViewCreated)
 		app.runtime.TouchActivity(e, now.Add(-60*time.Minute))
 	}
@@ -146,9 +146,9 @@ func TestSelectServiceTouchesPreviousActivity(t *testing.T) {
 	alpha := app.runtime.ByID("alpha")
 	app.runtime.TouchActivity(alpha, old)
 	app.runtime.Activate(app.runtime.ByID("beta"))
-	app.runtime.reg.mu.Lock()
+	app.runtime.mu.Lock()
 	got := alpha.lastActiveAt
-	app.runtime.reg.mu.Unlock()
+	app.runtime.mu.Unlock()
 	if !got.After(old) {
 		t.Fatalf("previous service activity was not refreshed: %v", got)
 	}

@@ -16,16 +16,16 @@ func TestVisibleServiceAtSkipsDisabled(t *testing.T) {
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
 
-	if got := visibleServiceAt(app.runtime.RailEntries().Peek(), 0); got != nil {
+	if got := visibleServiceAt(app.runtime.RailSnapshot(), 0); got != nil {
 		t.Fatalf("slot 0 = %v, want nil", got.spec.ID)
 	}
-	if got := visibleServiceAt(app.runtime.RailEntries().Peek(), 1); got == nil || got.spec.ID != "gmail" {
+	if got := visibleServiceAt(app.runtime.RailSnapshot(), 1); got == nil || got.spec.ID != "gmail" {
 		t.Fatalf("slot 1 = %v, want gmail", got)
 	}
-	if got := visibleServiceAt(app.runtime.RailEntries().Peek(), 2); got == nil || got.spec.ID != "jira" {
+	if got := visibleServiceAt(app.runtime.RailSnapshot(), 2); got == nil || got.spec.ID != "jira" {
 		t.Fatalf("slot 2 = %v, want jira (skipping disabled whatsapp)", got)
 	}
-	if got := visibleServiceAt(app.runtime.RailEntries().Peek(), 3); got != nil {
+	if got := visibleServiceAt(app.runtime.RailSnapshot(), 3); got != nil {
 		t.Fatalf("slot 3 = %v, want nil", got.spec.ID)
 	}
 }
@@ -38,7 +38,7 @@ func TestFilterSwitcherItemsRankingAndDisabled(t *testing.T) {
 		services.Spec{ID: "discord", Name: "Discord", URL: "https://discord.com/app", Disabled: true},
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
-	entries := app.runtime.RailEntries().Peek()
+	entries := app.runtime.RailSnapshot()
 
 	all := filterSwitcherItems(entries, "")
 	if len(all) != 4 {
@@ -134,7 +134,7 @@ func TestFilterSwitcherItemsTenthSlot(t *testing.T) {
 		specs = append(specs, services.Spec{ID: id, Name: id, URL: "https://" + id + ".example.com/"})
 	}
 	app := newTestApp(t, specs...)
-	items := filterSwitcherItems(app.runtime.RailEntries().Peek(), "")
+	items := filterSwitcherItems(app.runtime.RailSnapshot(), "")
 	if len(items) != 10 || items[9].Slot != 10 {
 		t.Fatalf("tenth item = %+v, want slot 10", items[9])
 	}

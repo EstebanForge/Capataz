@@ -154,7 +154,7 @@ var (
 
 type panelState struct {
 	selectedID *ui.Signal[string]
-	svcList    *ui.Signal[[]*serviceEntry]
+	svcList    func() []*serviceEntry
 
 	// Selected service editor fields.
 	secretInputs   map[string]*ui.Signal[string]
@@ -193,7 +193,7 @@ type panelState struct {
 	adBlockGlobal bool
 }
 
-func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList *ui.Signal[[]*serviceEntry]) *panelState {
+func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList func() []*serviceEntry) *panelState {
 	firstID := ""
 	if len(entries) > 0 {
 		firstID = entries[0].spec.ID
@@ -411,45 +411,20 @@ func (a *capatazApp) openSettings() {
 
 func (a *capatazApp) selectedPanelEntry() *serviceEntry {
 	id := a.panels.selectedID.Peek()
-	for _, e := range a.panels.svcList.Peek() {
+	for _, e := range a.panels.svcList() {
 		if e.spec.ID == id {
 			return e
 		}
 	}
-	list := a.panels.svcList.Peek()
+	list := a.panels.svcList()
 	if len(list) > 0 {
 		return list[0]
 	}
 	return nil
 }
 
-func (a *capatazApp) applyCatalogEffects(eff catalogEffects) {
-	if eff.RevokeTokenID != "" && a.bridge != nil {
-		a.bridge.UnregisterToken(eff.RevokeTokenID)
-	}
-	if eff.Removed != nil {
-		a.runtime.Unload(eff.Removed)
-	}
-	if eff.DisabledActive {
-		a.runtime.SetActiveID(firstEnabledID(a.runtime.Snapshot()))
-	}
-	if eff.ReloadID != "" {
-		if e := a.runtime.ByID(eff.ReloadID); e != nil && a.runtime.HasView(e) {
-			a.runtime.Unload(e)
-			if !e.spec.Disabled && a.runtime.ActiveID().Peek() == e.spec.ID {
-				a.runtime.EnsureLoaded(e)
-			}
-		}
-	}
-	if eff.RecompileAdblock {
-		a.reloadAdBlock(true)
-	} else {
-		a.applyAdBlockToPages(false)
-	}
-}
-
 func (a *capatazApp) moveService(id string, delta int) {
-	if _, err := a.catalog.Move(id, delta); err != nil {
+	if err := a.catalog.Move(id, delta); err != nil {
 		a.status.Set("Save failed: " + err.Error())
 		log.Printf("services save: %v", err)
 		return
@@ -490,7 +465,7 @@ func (a *capatazApp) saveSelectedService() {
 	}
 	a.refreshMenuLabels()
 	a.status.Set("Saved " + nextSpec.Name + " to services.json")
-	a.applyCatalogEffects(eff)
+	a.catalog.Apply(eff, a.applyAdblockChange)
 }
 
 func needsReloadOnSave(old, cur services.Spec) bool {
@@ -498,15 +473,6 @@ func needsReloadOnSave(old, cur services.Spec) bool {
 		old.ResolvedURL() != cur.ResolvedURL() ||
 		old.UserAgent != cur.UserAgent ||
 		old.ModDisabled != cur.ModDisabled
-}
-
-func firstEnabledID(entries []*serviceEntry) string {
-	for _, e := range entries {
-		if e != nil && !e.spec.Disabled {
-			return e.spec.ID
-		}
-	}
-	return ""
 }
 
 // revokeTokenOnSave reports whether saving cur in place of old must drop
@@ -552,7 +518,7 @@ func (a *capatazApp) confirmAddService() {
 			spec.Options = opts
 		}
 	}
-	entry, _, err := a.catalog.Add(spec)
+	entry, err := a.catalog.Add(spec)
 	if err != nil {
 		a.status.Set("Add failed: " + err.Error())
 		log.Printf("services save: %v", err)
@@ -571,7 +537,7 @@ func (a *capatazApp) confirmRemoveService() {
 	if id == "" {
 		return
 	}
-	_, eff, err := a.catalog.Remove(id, delData)
+	eff, err := a.catalog.Remove(id, delData)
 	if err != nil {
 		a.status.Set("Save failed: " + err.Error())
 		log.Printf("services save: %v", err)
@@ -591,7 +557,7 @@ func (a *capatazApp) confirmRemoveService() {
 		msg += " (session data deleted)"
 	}
 	a.status.Set(msg)
-	a.applyCatalogEffects(eff)
+	a.catalog.Apply(eff, a.applyAdblockChange)
 }
 
 func (a *capatazApp) panelHeader(title string, right func()) {
@@ -635,14 +601,14 @@ func (a *capatazApp) servicesPanel() {
 						ui.Show(func() bool { return e.icon.Get() != nil }, func() {
 							ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(22), s.Height(22))
 						}, func() {
-							ui.Text(initial(e.spec.Name)).Style(s.FontSize(12), s.FontWeight(s.Bold))
+							ui.Text(func() string { return initial(e.name.Get()) }).Style(s.FontSize(12), s.FontWeight(s.Bold))
 						})
 					})
 					ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
-						ui.Text(e.spec.Name).Style(s.FontSize(13), s.FontWeight(s.Medium))
-						if e.spec.Disabled {
+						ui.Text(func() string { return e.name.Get() }).Style(s.FontSize(13), s.FontWeight(s.Medium))
+						ui.Show(func() bool { return e.disabled.Get() }, func() {
 							ui.Text("Hidden").Style(metaSt)
-						}
+						})
 					})
 					ui.ButtonBase().Label("Move up").Style(smallIconBtnSt).OnClick(func() {
 						a.moveService(e.spec.ID, -1)
@@ -665,16 +631,16 @@ func (a *capatazApp) servicesPanel() {
 							ui.Show(func() bool { return e.icon.Get() != nil }, func() {
 								ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(30), s.Height(30))
 							}, func() {
-								ui.Text(initial(e.spec.Name)).Style(s.FontSize(16), s.FontWeight(s.Bold))
+								ui.Text(func() string { return initial(e.name.Get()) }).Style(s.FontSize(16), s.FontWeight(s.Bold))
 							})
 						})
 						ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
-							ui.Text(e.spec.Name).Style(s.FontSize(18), s.FontWeight(s.Bold))
+							ui.Text(func() string { return e.name.Get() }).Style(s.FontSize(18), s.FontWeight(s.Bold))
 							ui.Text("Session: " + e.spec.SessionName()).Style(metaSt)
 						})
 						ui.ButtonBase().Style(dangerBtnSt).OnClick(func() {
 							a.panels.removeTargetID.Set(e.spec.ID)
-							a.panels.removeTargetLabel.Set(e.spec.Name)
+							a.panels.removeTargetLabel.Set(e.name.Peek())
 							a.panels.removeDeleteData.Set(false)
 							a.panels.removeOpen.Set(true)
 						}).Children(func() { ui.Text("Remove") })

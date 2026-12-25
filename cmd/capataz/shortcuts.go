@@ -95,7 +95,7 @@ func (a *capatazApp) selectQuick(n int) {
 		return
 	}
 	a.cmdHeld.Set(false)
-	a.selectService(list[n-1])
+	a.runtime.Activate(list[n-1])
 }
 
 func (a *capatazApp) setupMenu() {
@@ -346,7 +346,7 @@ func (a *capatazApp) selectVisibleIndex(oneBased int) {
 		return
 	}
 	a.switcher.open.Set(false)
-	a.selectService(e)
+	a.runtime.Activate(e)
 }
 
 func (a *capatazApp) toggleSwitcher() {
@@ -363,7 +363,7 @@ func (a *capatazApp) reloadActive() {
 	if a.panelMode.Peek() != panelService {
 		return
 	}
-	a.reloadOrRecoverActive()
+	a.runtime.ReloadActive()
 }
 
 func (a *capatazApp) handleEscape() {
@@ -400,7 +400,7 @@ func (a *capatazApp) confirmSwitcherSelection() {
 		idx = 0
 	}
 	a.switcher.open.Set(false)
-	a.selectService(items[idx].Entry)
+	a.runtime.Activate(items[idx].Entry)
 }
 
 func (a *capatazApp) quickSwitcherDialog() {
@@ -461,7 +461,7 @@ func (a *capatazApp) quickSwitcherDialog() {
 							return panelRowSt
 						})).OnClick(func() {
 							a.switcher.open.Set(false)
-							a.selectService(e)
+							a.runtime.Activate(e)
 						}).Children(func() {
 							ui.Box().Style(miniTileSt).Children(func() {
 								ui.Show(func() bool { return e.icon.Get() != nil }, func() {

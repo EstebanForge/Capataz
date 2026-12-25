@@ -973,10 +973,10 @@ func (a *capatazApp) settingsPanel() {
 				adblockChanged := prevAdBlock != cfg.AdBlockEnabled() || prevDisabled != strings.Join(cfg.AdBlockDisabledLists, ",")
 				if reloaded && adblockChanged {
 					a.reloadAdBlock(false)
-					a.reloadLoadedServices()
+					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloading services and ad blocking")
 				} else if reloaded {
-					a.reloadLoadedServices()
+					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloaded services")
 				} else if adblockChanged {
 					a.reloadAdBlock(true)

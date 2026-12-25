@@ -89,182 +89,32 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 	app.runtime = newServiceRuntime(specs, runtimeDeps{
 		Views:   windowViewFactory{win: func() *mygo.Window { return app.win }},
 		Adblock: app.adblock,
-		Prepare: app.prepareService,
-		UnregisterMod: func(e *serviceEntry, page *mygo.Page) {
+		Bridge: func() modBridge {
 			if app.bridge == nil {
-				return
+				return nil
 			}
-			app.bridge.UnregisterToken(e.spec.ID)
-			if page != nil {
-				app.bridge.UnregisterPage(page)
-			}
+			return app.bridge
 		},
+		GlobalPreload:   app.buildGlobalModsPreload,
 		Status:          func(msg string) { app.status.Set(msg) },
 		RunOnMain:       mygo.RunOnMain,
 		Now:             time.Now,
 		AdBlockEnabled:  func() bool { return app.appCfg.AdBlockEnabled() },
 		IdleSuspendMins: func() int { return app.appCfg.IdleSuspendMinutes },
 		UserAgent:       func() string { return app.userAgent },
+		OnActivated:     func() { app.panelMode.Set(panelService) },
+		OnUnreadChanged: app.updateTraySummary,
+		OnNavigated: func() {
+			app.navigated.Update(func(n int) int { return n + 1 })
+		},
+		OpenExternal: func(target string) { _ = mygo.Shell.OpenExternal(target) },
+		ParentWindow: func() *mygo.Window { return app.win },
 	})
 	app.catalog = newServiceCatalog(app.runtime)
 	app.panels = newPanelState(app.runtime.Snapshot(), cfg, app.runtime.RailEntries())
 	app.switcher = newSwitcherState()
 	app.iconLoader = app.loadIcon
 	return app
-}
-
-func (a *capatazApp) active() *serviceEntry {
-	return a.runtime.Active()
-}
-
-func (a *capatazApp) prepareService(e *serviceEntry, url, origin string) preparedService {
-	preload := quickSwitchPreload
-	var mod *mods.Mod
-	if !e.spec.ModDisabled {
-		var modErr error
-		mod, modErr = mods.LoadForService(e.spec.ID)
-		if modErr != nil {
-			log.Printf("service=%s event=mod_error err=%v", e.spec.ID, modErr)
-			a.status.Set(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
-		}
-		if mod != nil && origin != "" {
-			if modPreload := mod.BuildPreloadScript(); modPreload != "" {
-				preload += "\n" + modPreload
-				if a.bridge != nil {
-					a.bridge.RegisterToken(e.spec.ID, mod.Token(), mod)
-				}
-			}
-		}
-	}
-	if globalPreload := a.buildGlobalModsPreload(url); globalPreload != "" {
-		preload += "\n" + globalPreload
-	}
-	after := func(page *mygo.Page) {
-		if page == nil {
-			return
-		}
-		if mod != nil && a.bridge != nil {
-			a.bridge.RegisterPage(page, mod)
-			log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
-		}
-		m := mod
-		page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-			if m != nil && m.PopupAllowed(req.URL) {
-				w, h := req.Width, req.Height
-				if w <= 0 {
-					w = 560
-				}
-				if h <= 0 {
-					h = 720
-				}
-				return &mygo.WindowOptions{
-					Parent: a.win,
-					Title:  e.spec.Name,
-					Width:  w,
-					Height: h,
-				}
-			}
-			if e.spec.InAppAllowed(req.URL) {
-				target := req.URL
-				mygo.RunOnMain(func() {
-					if err := page.LoadURL(target); err != nil {
-						log.Printf("service=%s event=in_app_nav_error url=%s err=%v", e.spec.ID, target, err)
-					}
-				})
-				return nil
-			}
-			if u, parseErr := neturl.Parse(req.URL); parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && req.UserInitiated {
-				go func(target string) { _ = mygo.Shell.OpenExternal(target) }(req.URL)
-			}
-			return nil
-		})
-		a.wirePage(e, page)
-	}
-	return preparedService{Preload: preload, After: after}
-}
-
-func (a *capatazApp) selectService(e *serviceEntry) {
-	a.panelMode.Set(panelService)
-	a.runtime.Activate(e)
-}
-
-func (a *capatazApp) ensureLoaded(e *serviceEntry) {
-	a.runtime.EnsureLoaded(e)
-}
-
-func (a *capatazApp) unloadService(e *serviceEntry) {
-	a.runtime.Unload(e)
-}
-
-func (a *capatazApp) reloadLoadedServices() {
-	a.runtime.ReloadLoaded()
-}
-
-func (a *capatazApp) reloadOrRecoverActive() {
-	a.runtime.ReloadActive()
-}
-
-func (a *capatazApp) toggleSuspend() {
-	a.runtime.ToggleSuspend(a.runtime.Active())
-}
-
-func (a *capatazApp) toggleMute() {
-	a.runtime.ToggleMute(a.runtime.Active())
-}
-
-func (a *capatazApp) wirePage(e *serviceEntry, page *mygo.Page) {
-	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		grant := false
-		for _, perm := range req.Permissions {
-			switch perm {
-			case mygo.PermissionCamera, mygo.PermissionMicrophone, mygo.PermissionNotifications:
-				grant = true
-			}
-		}
-		log.Printf("service=%s event=permission origin=%s kinds=%v granted=%v", e.spec.ID, req.Origin, req.Permissions, grant)
-		a.status.Set(fmt.Sprintf("%s permission %v from %s: %v", e.spec.Name, req.Permissions, req.Origin, grant))
-		return grant
-	})
-
-	page.OnPageTitleUpdated(func(ev *mygo.TitleEvent) {
-		e.title.Set(ev.Title)
-		count := services.ParseUnreadCount(ev.Title)
-		if count != e.unread.Peek() {
-			e.unread.Set(count)
-			a.updateTraySummary()
-		}
-	})
-
-	page.OnDidNavigate(func(u string) {
-		e.url.Set(u)
-		a.navigated.Update(func(n int) int { return n + 1 })
-	})
-
-	page.OnDidFinishLoad(func() {
-		e.pid.Set(page.ProcessID())
-		log.Printf("service=%s event=finish_load pid=%d gpu_pid=%d ua=%q", e.spec.ID, page.ProcessID(), page.GPUProcessID(), page.UserAgent())
-	})
-
-	page.OnDidFailLoad(func(err *mygo.LoadError) {
-		msg := fmt.Sprintf("%s load error: %v", e.spec.Name, err)
-		log.Printf("service=%s event=fail_load err=%v", e.spec.ID, err)
-		a.status.Set(msg)
-	})
-
-	page.OnRenderProcessGone(func(reason string) {
-		e.applyLifecycle(eventRendererExited)
-		msg := fmt.Sprintf("%s renderer exited (%s) — click Reload to recover", e.spec.Name, reason)
-		log.Printf("service=%s event=renderer_gone reason=%s", e.spec.ID, reason)
-		a.status.Set(msg)
-	})
-
-	page.OnAudibleChanged(func(audible bool) {
-		e.audible.Set(audible)
-	})
-
-	page.OnCaptureStateChanged(func(kind mygo.CaptureKind, state mygo.CaptureState) {
-		log.Printf("service=%s event=capture kind=%v state=%v", e.spec.ID, kind, state)
-	})
 }
 
 func (a *capatazApp) updateTraySummary() {
@@ -287,18 +137,7 @@ func (a *capatazApp) updateTraySummary() {
 func (a *capatazApp) canNav(fn func(*mygo.Page) bool) func() bool {
 	return func() bool {
 		a.navigated.Get()
-		e := a.active()
-		view := a.runtime.View(e)
-		return e != nil && view != nil && fn(view.Page())
-	}
-}
-
-func (a *capatazApp) doActive(fn func(*mygo.Page)) func() {
-	return func() {
-		e := ui.Untrack(a.active)
-		if view := a.runtime.View(e); view != nil {
-			fn(view.Page())
-		}
+		return a.runtime.CanNav(fn)
 	}
 }
 
@@ -353,7 +192,7 @@ func (a *capatazApp) iconButton(e *serviceEntry) {
 					}
 					return iconButtonSt
 				})).
-				OnClick(func() { a.selectService(e) }).
+				OnClick(func() { a.runtime.Activate(e) }).
 				Children(func() {
 					ui.Show(func() bool { return e.icon.Get() != nil }, func() {
 						ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(30), s.Height(30))
@@ -504,61 +343,61 @@ func (a *capatazApp) view() {
 					ui.ButtonBase().Label("Back").Tooltip("Back").
 						Style(toolIconBtnSt).
 						Disabled(func() bool { return !a.canNav((*mygo.Page).CanGoBack)() }).
-						OnClick(a.doActive((*mygo.Page).GoBack)).
+						OnClick(func() { a.runtime.DoActive((*mygo.Page).GoBack) }).
 						Children(func() {
 							ui.Icon(backSVG).Style(s.Width(14), s.Height(14))
 						})
 					ui.ButtonBase().Label("Forward").Tooltip("Forward").
 						Style(toolIconBtnSt).
 						Disabled(func() bool { return !a.canNav((*mygo.Page).CanGoForward)() }).
-						OnClick(a.doActive((*mygo.Page).GoForward)).
+						OnClick(func() { a.runtime.DoActive((*mygo.Page).GoForward) }).
 						Children(func() {
 							ui.Icon(forwardSVG).Style(s.Width(14), s.Height(14))
 						})
 					ui.ButtonBase().Label("Reload").Tooltip("Reload").
 						Style(toolIconBtnSt).
-						OnClick(a.reloadOrRecoverActive).
+						OnClick(a.runtime.ReloadActive).
 						Children(func() {
 							ui.Icon(reloadSVG).Style(s.Width(14), s.Height(14))
 						})
-					ui.ButtonBase().Style(toolBtnSt).OnClick(a.toggleMute).Children(func() {
+					ui.ButtonBase().Style(toolBtnSt).OnClick(func() { a.runtime.ToggleMute(a.runtime.Active()) }).Children(func() {
 						ui.Icon(func() *ui.SVG {
-							e := a.active()
+							e := a.runtime.Active()
 							if e != nil && e.muted.Get() {
 								return unmuteSVG
 							}
 							return muteSVG
 						}).Style(s.Width(14), s.Height(14))
 						ui.Text(func() string {
-							e := a.active()
+							e := a.runtime.Active()
 							if e != nil && e.muted.Get() {
 								return "Unmute"
 							}
 							return "Mute"
 						})
 					})
-					ui.ButtonBase().Style(toolBtnSt).OnClick(a.toggleSuspend).Children(func() {
+					ui.ButtonBase().Style(toolBtnSt).OnClick(func() { a.runtime.ToggleSuspend(a.runtime.Active()) }).Children(func() {
 						ui.Icon(func() *ui.SVG {
-							e := a.active()
+							e := a.runtime.Active()
 							if e != nil && e.suspended.Get() {
 								return playSVG
 							}
 							return pauseSVG
 						}).Style(s.Width(14), s.Height(14))
 						ui.Text(func() string {
-							e := a.active()
+							e := a.runtime.Active()
 							if e != nil && e.suspended.Get() {
 								return "Resume"
 							}
 							return "Suspend"
 						})
 					})
-					ui.ButtonBase().Style(toolBtnSt).OnClick(a.doActive((*mygo.Page).ToggleDevTools)).Children(func() {
+					ui.ButtonBase().Style(toolBtnSt).OnClick(func() { a.runtime.DoActive((*mygo.Page).ToggleDevTools) }).Children(func() {
 						ui.Icon(devToolsSVG).Style(s.Width(14), s.Height(14))
 						ui.Text("DevTools")
 					})
 					ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
-						e := ui.Untrack(a.active)
+						e := a.runtime.Active()
 						if e == nil {
 							return
 						}
@@ -576,7 +415,7 @@ func (a *capatazApp) view() {
 					ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 						ui.Box().Style(serviceDotSt)
 						ui.Text(func() string {
-							e := a.active()
+							e := a.runtime.Active()
 							if e == nil {
 								return ""
 							}
@@ -597,7 +436,7 @@ func (a *capatazApp) view() {
 
 				ui.Row().Style(statusBarSt).Children(func() {
 					ui.Text(func() string {
-						e := a.active()
+						e := a.runtime.Active()
 						if e == nil {
 							return ""
 						}
@@ -795,7 +634,7 @@ func main() {
 			if entry.spec.Disabled {
 				continue
 			}
-			app.ensureLoaded(entry)
+			app.runtime.EnsureLoaded(entry)
 			preloaded++
 			if preloaded == 2 {
 				break

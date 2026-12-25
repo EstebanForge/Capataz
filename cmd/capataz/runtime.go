@@ -3,11 +3,13 @@ package main
 import (
 	"fmt"
 	"log"
+	"net/url"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/EstebanForge/Capataz/internal/mods"
 	"github.com/EstebanForge/Capataz/internal/services"
 )
 
@@ -51,22 +53,30 @@ type adblockGate interface {
 	MarkTimedOut(ready chan struct{})
 }
 
-type preparedService struct {
-	Preload string
-	After   func(page *mygo.Page)
+type modBridge interface {
+	RegisterToken(serviceID, token string, mod *mods.Mod)
+	UnregisterToken(serviceID string)
+	RegisterPage(page *mygo.Page, mod *mods.Mod)
+	UnregisterPage(page *mygo.Page)
 }
 
 type runtimeDeps struct {
 	Views           webViewFactory
 	Adblock         adblockGate
-	Prepare         func(e *serviceEntry, url, origin string) preparedService
-	UnregisterMod   func(e *serviceEntry, page *mygo.Page)
+	Bridge          func() modBridge
+	LoadMod         func(serviceID string) (*mods.Mod, error)
+	GlobalPreload   func(serviceURL string) string
 	Status          func(string)
 	RunOnMain       func(func())
 	Now             func() time.Time
 	AdBlockEnabled  func() bool
 	IdleSuspendMins func() int
 	UserAgent       func() string
+	OnActivated     func()
+	OnUnreadChanged func()
+	OnNavigated     func()
+	OpenExternal    func(string)
+	ParentWindow    func() *mygo.Window
 }
 
 // serviceRuntime is the deep module that owns Service state: entries, the
@@ -94,6 +104,9 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 	}
 	if deps.UserAgent == nil {
 		deps.UserAgent = func() string { return "" }
+	}
+	if deps.LoadMod == nil {
+		deps.LoadMod = mods.LoadForService
 	}
 	return &serviceRuntime{reg: newServiceRegistry(specs), deps: deps}
 }
@@ -188,14 +201,33 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	if origin != "" {
 		pageOpts.TrustedOrigins = []string{origin}
 	}
-	var prepared preparedService
-	if r.deps.Prepare != nil {
-		prepared = r.deps.Prepare(e, url, origin)
+	preload := quickSwitchPreload
+	var mod *mods.Mod
+	if !e.spec.ModDisabled {
+		var modErr error
+		mod, modErr = r.deps.LoadMod(e.spec.ID)
+		if modErr != nil {
+			log.Printf("service=%s event=mod_error err=%v", e.spec.ID, modErr)
+			r.deps.Status(fmt.Sprintf("%s mod error: %v", e.spec.Name, modErr))
+		}
+		if mod != nil && origin != "" {
+			if modPreload := mod.BuildPreloadScript(); modPreload != "" {
+				preload += "\n" + modPreload
+				if b := r.bridge(); b != nil {
+					b.RegisterToken(e.spec.ID, mod.Token(), mod)
+				}
+			}
+		}
 	}
+	if r.deps.GlobalPreload != nil {
+		if globalPreload := r.deps.GlobalPreload(url); globalPreload != "" {
+			preload += "\n" + globalPreload
+		}
+	}
+	pageOpts.PreloadScript = preload
 	if r.deps.Adblock != nil {
 		pageOpts.ContentRules = r.deps.Adblock.ContentRulesFor(e, r.deps.AdBlockEnabled())
 	}
-	pageOpts.PreloadScript = prepared.Preload
 
 	view, err := r.deps.Views.NewWebView(mygo.WebViewOptions{
 		URL:  url,
@@ -214,11 +246,114 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	r.TouchActivity(e, r.deps.Now())
 	e.applyLifecycle(eventWebViewCreated)
 	r.reg.MarkLoaded(e)
-	if prepared.After != nil && page != nil {
-		prepared.After(page)
+	if page != nil {
+		r.wirePage(e, page, mod)
 	}
 	r.deps.Status(fmt.Sprintf("Loaded %s (session %s)", e.spec.Name, e.spec.SessionName()))
 	log.Printf("service=%s session=%s event=loaded url=%s", e.spec.ID, e.spec.SessionName(), url)
+}
+
+func (r *serviceRuntime) bridge() modBridge {
+	if r.deps.Bridge == nil {
+		return nil
+	}
+	return r.deps.Bridge()
+}
+
+func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mod) {
+	if b := r.bridge(); mod != nil && b != nil {
+		b.RegisterPage(page, mod)
+		log.Printf("service=%s event=mod_loaded id=%s version=%s", e.spec.ID, mod.Manifest.ID, mod.Manifest.Version)
+	}
+	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
+		if mod != nil && mod.PopupAllowed(req.URL) {
+			w, h := req.Width, req.Height
+			if w <= 0 {
+				w = 560
+			}
+			if h <= 0 {
+				h = 720
+			}
+			return &mygo.WindowOptions{
+				Parent: r.parentWindow(),
+				Title:  e.spec.Name,
+				Width:  w,
+				Height: h,
+			}
+		}
+		if e.spec.InAppAllowed(req.URL) {
+			target := req.URL
+			r.deps.RunOnMain(func() {
+				if err := page.LoadURL(target); err != nil {
+					log.Printf("service=%s event=in_app_nav_error url=%s err=%v", e.spec.ID, target, err)
+				}
+			})
+			return nil
+		}
+		if u, parseErr := url.Parse(req.URL); parseErr == nil && (u.Scheme == "http" || u.Scheme == "https") && req.UserInitiated {
+			if r.deps.OpenExternal != nil {
+				target := req.URL
+				go func() { r.deps.OpenExternal(target) }()
+			}
+		}
+		return nil
+	})
+	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
+		grant := false
+		for _, perm := range req.Permissions {
+			switch perm {
+			case mygo.PermissionCamera, mygo.PermissionMicrophone, mygo.PermissionNotifications:
+				grant = true
+			}
+		}
+		log.Printf("service=%s event=permission origin=%s kinds=%v granted=%v", e.spec.ID, req.Origin, req.Permissions, grant)
+		r.deps.Status(fmt.Sprintf("%s permission %v from %s: %v", e.spec.Name, req.Permissions, req.Origin, grant))
+		return grant
+	})
+	page.OnPageTitleUpdated(func(ev *mygo.TitleEvent) {
+		e.title.Set(ev.Title)
+		count := services.ParseUnreadCount(ev.Title)
+		if count != e.unread.Peek() {
+			e.unread.Set(count)
+			if r.deps.OnUnreadChanged != nil {
+				r.deps.OnUnreadChanged()
+			}
+		}
+	})
+	page.OnDidNavigate(func(u string) {
+		e.url.Set(u)
+		if r.deps.OnNavigated != nil {
+			r.deps.OnNavigated()
+		}
+	})
+	page.OnDidFinishLoad(func() {
+		e.pid.Set(page.ProcessID())
+		log.Printf("service=%s event=finish_load pid=%d gpu_pid=%d ua=%q", e.spec.ID, page.ProcessID(), page.GPUProcessID(), page.UserAgent())
+	})
+	page.OnDidFailLoad(func(err *mygo.LoadError) {
+		msg := fmt.Sprintf("%s load error: %v", e.spec.Name, err)
+		log.Printf("service=%s event=fail_load err=%v", e.spec.ID, err)
+		r.deps.Status(msg)
+	})
+	page.OnRenderProcessGone(func(reason string) {
+		e.applyLifecycle(eventRendererExited)
+		msg := fmt.Sprintf("%s renderer exited (%s) — click Reload to recover", e.spec.Name, reason)
+		log.Printf("service=%s event=renderer_gone reason=%s", e.spec.ID, reason)
+		r.deps.Status(msg)
+	})
+	page.OnAudibleChanged(func(audible bool) {
+		e.audible.Set(audible)
+	})
+	page.OnCaptureStateChanged(func(kind mygo.CaptureKind, state mygo.CaptureState) {
+		log.Printf("service=%s event=capture kind=%v state=%v", e.spec.ID, kind, state)
+	})
+}
+
+func (r *serviceRuntime) parentWindow() *mygo.Window {
+	if r.deps.ParentWindow == nil {
+		return nil
+	}
+	return r.deps.ParentWindow()
 }
 
 func (r *serviceRuntime) Unload(e *serviceEntry) {
@@ -230,8 +365,11 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 	if view != nil {
 		page = view.Page()
 	}
-	if r.deps.UnregisterMod != nil {
-		r.deps.UnregisterMod(e, page)
+	if b := r.bridge(); b != nil {
+		b.UnregisterToken(e.spec.ID)
+		if page != nil {
+			b.UnregisterPage(page)
+		}
 	}
 	r.reg.MarkUnloaded(e)
 	e.pid.Set(0)
@@ -253,6 +391,9 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 	}
 	r.reg.activeID.Set(e.spec.ID)
 	r.TouchActivity(e, now)
+	if r.deps.OnActivated != nil {
+		r.deps.OnActivated()
+	}
 	if e.lifecycle.State() == serviceCrashed {
 		r.Unload(e)
 	}
@@ -265,6 +406,19 @@ func (r *serviceRuntime) Activate(e *serviceEntry) {
 	}
 	if view != nil {
 		view.Focus()
+	}
+}
+
+func (r *serviceRuntime) CanNav(fn func(*mygo.Page) bool) bool {
+	e := r.Active()
+	view := r.reg.View(e)
+	return e != nil && view != nil && fn(view.Page())
+}
+
+func (r *serviceRuntime) DoActive(fn func(*mygo.Page)) {
+	e := r.Active()
+	if view := r.reg.View(e); view != nil {
+		fn(view.Page())
 	}
 }
 

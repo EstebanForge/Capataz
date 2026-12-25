@@ -145,7 +145,7 @@ func TestSelectServiceTouchesPreviousActivity(t *testing.T) {
 	old := time.Now().Add(-2 * time.Hour)
 	alpha := app.runtime.ByID("alpha")
 	app.runtime.TouchActivity(alpha, old)
-	app.selectService(app.runtime.ByID("beta"))
+	app.runtime.Activate(app.runtime.ByID("beta"))
 	app.runtime.reg.mu.Lock()
 	got := alpha.lastActiveAt
 	app.runtime.reg.mu.Unlock()

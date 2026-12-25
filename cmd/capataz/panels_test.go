@@ -13,10 +13,12 @@ import (
 // newTestApp builds the app against a throwaway user configuration
 // directory so no test reads or writes the user's real services.json,
 // sessions, or mods.
-func newTestApp(t *testing.T, specs ...services.Spec) *spikeApp {
+func newTestApp(t *testing.T, specs ...services.Spec) *capatazApp {
 	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	return newSpikeApp(specs, services.AppConfig{})
+	app := newCapatazApp(specs, services.AppConfig{})
+	app.iconLoader = nil
+	return app
 }
 
 func alphaBeta() []services.Spec {
@@ -82,7 +84,7 @@ func TestAdBlockStatusTextFollowsSignal(t *testing.T) {
 
 	mustShow(t, tt.Texts(), "Not loaded yet")
 
-	app.adStatus.Set([]adListStatus{
+	app.adblock.status.Set([]adListStatus{
 		{ID: "easylist", Name: "EasyList", Kept: 41, Dropped: 7, Ready: true},
 	})
 	tt.Advance(100 * time.Millisecond)
@@ -188,14 +190,14 @@ func TestResetAddDialog(t *testing.T) {
 func TestAllocServiceID(t *testing.T) {
 	app := newTestApp(t, services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"})
 
-	if got := app.allocServiceID("gmail"); got != "gmail-2" {
+	if got := app.registry.AllocID("gmail"); got != "gmail-2" {
 		t.Errorf("allocServiceID(gmail) = %q, want gmail-2", got)
 	}
-	e := app.newEntry(services.Spec{ID: "gmail-2", Name: "Gmail", URL: "https://mail.google.com/"})
-	if got := app.allocServiceID("gmail"); got != "gmail-3" {
+	e := app.registry.Add(services.Spec{ID: "gmail-2", Name: "Gmail", URL: "https://mail.google.com/"})
+	if got := app.registry.AllocID("gmail"); got != "gmail-3" {
 		t.Errorf("allocServiceID(gmail) = %q, want gmail-3", got)
 	}
-	if got := app.allocServiceID("whatsapp"); got != "whatsapp" {
+	if got := app.registry.AllocID("whatsapp"); got != "whatsapp" {
 		t.Errorf("allocServiceID(whatsapp) = %q, want whatsapp", got)
 	}
 	if got := e.session.Name(); got != "svc-gmail-2" {
@@ -264,14 +266,14 @@ func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {
 		t.Fatalf("untracked reads: %v", u)
 	}
 
-	gmail := app.byID["gmail"]
+	gmail := app.registry.ByID("gmail")
 	if gmail == nil {
 		t.Fatalf("first gmail add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
 	}
 	if got := gmail.session.Name(); got != "svc-gmail" {
 		t.Errorf("gmail session = %q, want svc-gmail", got)
 	}
-	harvest := app.byID["harvest"]
+	harvest := app.registry.ByID("harvest")
 	if harvest == nil {
 		t.Fatalf("harvest add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
 	}
@@ -285,12 +287,12 @@ func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {
 		t.Errorf("harvest in-app hosts = %v, want [id.getharvest.com]", harvest.spec.InAppHosts)
 	}
 
-	if got := app.byID["gmail-2"].session.Name(); got != "svc-gmail-2" {
+	if got := app.registry.ByID("gmail-2").session.Name(); got != "svc-gmail-2" {
 		t.Errorf("gmail-2 session = %q, want svc-gmail-2", got)
 	}
 	// asana-harvest differs from its display name, so it only lands on
 	// the canonical preset ID when the preset wins over slugify(name).
-	asana := app.byID["asana-harvest"]
+	asana := app.registry.ByID("asana-harvest")
 	if asana == nil {
 		t.Fatalf("asana add did not use the canonical preset ID; list: %v", app.panels.svcList.Peek())
 	}
@@ -396,7 +398,7 @@ func TestSaveSelectedServicePersistsOptions(t *testing.T) {
 	app.panels.editOptionSignal("workspace").Set("acme")
 	app.saveSelectedService()
 
-	e := app.byID["harvest"]
+	e := app.registry.ByID("harvest")
 	if got := e.spec.Options["workspace"]; got != "acme" {
 		t.Fatalf("spec option = %q, want acme", got)
 	}
@@ -464,18 +466,18 @@ func TestHideOrRemoveActiveSwitchesToNextEnabled(t *testing.T) {
 		services.Spec{ID: "hidden", Name: "Hidden", URL: "https://hidden.example.com/", Disabled: true},
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
-	app.activeID.Set("gmail")
-	app.panels.loadEntry(app.byID["gmail"])
+	app.registry.activeID.Set("gmail")
+	app.panels.loadEntry(app.registry.ByID("gmail"))
 	app.panels.editEnabled.Set(false)
 	app.saveSelectedService()
 
-	if got := app.activeID.Peek(); got != "jira" {
+	if got := app.registry.activeID.Peek(); got != "jira" {
 		t.Fatalf("after hiding active, activeID = %q, want jira", got)
 	}
 
 	app.panels.removeTargetID.Set("jira")
 	app.confirmRemoveService()
-	if got := app.activeID.Peek(); got != "" {
+	if got := app.registry.activeID.Peek(); got != "" {
 		t.Fatalf("after removing last enabled service, activeID = %q, want empty", got)
 	}
 }

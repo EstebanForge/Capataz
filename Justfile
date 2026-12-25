@@ -12,6 +12,9 @@ build:
 run: build
     ./{{binary}}
 
+install-linux: build
+    ./scripts/linux/install-desktop.sh
+
 bump:
     ./scripts/version-bump.sh
 

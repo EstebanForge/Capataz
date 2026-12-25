@@ -12,7 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/EstebanForge/Capataz/internal/fsutil"
 )
 
 const (
@@ -82,17 +85,45 @@ func (m *Manager) Prepare(ctx context.Context) ([]CompiledList, error) {
 	if err := os.MkdirAll(m.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	var lists []CompiledList
-	var errs []error
-	for _, src := range sources {
-		list, err := m.prepareSource(ctx, src)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", src.ID, err))
-			continue
-		}
-		lists = append(lists, list)
+	results := make([]CompiledList, len(sources))
+	okFlags := make([]bool, len(sources))
+	errs := make([]error, len(sources))
+
+	var wg sync.WaitGroup
+	for i, src := range sources {
+		wg.Add(1)
+		go func(idx int, s Source) {
+			defer wg.Done()
+			list, err := m.prepareSource(ctx, s)
+			if err != nil {
+				errs[idx] = fmt.Errorf("%s: %w", s.ID, err)
+				return
+			}
+			results[idx] = list
+			okFlags[idx] = true
+		}(i, src)
 	}
-	return lists, errors.Join(errs...)
+	wg.Wait()
+
+	lists := make([]CompiledList, 0, len(sources))
+	var joined []error
+	for i := range sources {
+		if okFlags[i] {
+			lists = append(lists, results[i])
+		} else if errs[i] != nil {
+			joined = append(joined, errs[i])
+		}
+	}
+	return lists, errors.Join(joined...)
+}
+
+// SaveChunk atomically replaces a cached compiled chunk on disk, allowing the
+// runtime compiler to persist pruned rule arrays after dropping rejected rules.
+func (m *Manager) SaveChunk(id string, index int, raw []byte) error {
+	if id == "" || strings.ContainsAny(id, `/\\.`) || index < 0 {
+		return fmt.Errorf("invalid chunk target %q[%d]", id, index)
+	}
+	return fsutil.WriteFileAtomic(m.chunkPath(id, index), raw, 0o600)
 }
 
 func (m *Manager) prepareSource(ctx context.Context, src Source) (CompiledList, error) {
@@ -138,7 +169,7 @@ func (m *Manager) prepareSource(ctx context.Context, src Source) (CompiledList, 
 		if err == nil && len(converted.Rules) > 0 {
 			rules := make([]string, 0, len(chunks))
 			for i, data := range chunks {
-				if err := writeAtomic(m.chunkPath(src.ID, i), data); err != nil {
+				if err := fsutil.WriteFileAtomic(m.chunkPath(src.ID, i), data, 0o600); err != nil {
 					return CompiledList{}, err
 				}
 				rules = append(rules, string(data))
@@ -179,12 +210,12 @@ func (m *Manager) compileAndStore(src Source, body []byte, etag, lastMod string,
 	if err != nil {
 		return CompiledList{}, false
 	}
-	if err := writeAtomic(rawPath, body); err != nil {
+	if err := fsutil.WriteFileAtomic(rawPath, body, 0o600); err != nil {
 		return CompiledList{}, false
 	}
 	rules := make([]string, 0, len(chunks))
 	for i, data := range chunks {
-		if err := writeAtomic(m.chunkPath(src.ID, i), data); err != nil {
+		if err := fsutil.WriteFileAtomic(m.chunkPath(src.ID, i), data, 0o600); err != nil {
 			return CompiledList{}, false
 		}
 		rules = append(rules, string(data))
@@ -284,38 +315,5 @@ func writeMeta(path string, md meta) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(path, append(data, '\n'))
-}
-
-func writeAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, append(data, '\n'), 0o600)
 }

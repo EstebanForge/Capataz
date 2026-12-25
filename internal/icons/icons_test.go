@@ -2,12 +2,16 @@ package icons
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"image"
 	"image/color"
 	"image/png"
 	"net"
+	"os"
 	"testing"
+
+	"github.com/EstebanForge/Capataz/internal/netguard"
 )
 
 func TestParseIconLinks(t *testing.T) {
@@ -50,13 +54,13 @@ func TestHostOf(t *testing.T) {
 func TestIsPublicIP(t *testing.T) {
 	private := []string{"127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1", "::1", "fc00::1"}
 	for _, raw := range private {
-		if isPublicIP(net.ParseIP(raw)) {
-			t.Errorf("isPublicIP(%s) = true, want false", raw)
+		if netguard.IsPublicIP(net.ParseIP(raw)) {
+			t.Errorf("IsPublicIP(%s) = true, want false", raw)
 		}
 	}
 	for _, raw := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"} {
-		if !isPublicIP(net.ParseIP(raw)) {
-			t.Errorf("isPublicIP(%s) = false, want true", raw)
+		if !netguard.IsPublicIP(net.ParseIP(raw)) {
+			t.Errorf("IsPublicIP(%s) = false, want true", raw)
 		}
 	}
 }
@@ -124,5 +128,41 @@ func TestGoogleDomains(t *testing.T) {
 	}
 	if got := googleDomains("harvestapp.com"); len(got) != 1 || got[0] != "harvestapp.com" {
 		t.Fatalf("googleDomains(base) = %v", got)
+	}
+}
+
+func TestFetchShadowedUsesDiskCache(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	src := image.NewNRGBA(image.Rect(0, 0, 16, 16))
+	src.SetNRGBA(8, 8, color.NRGBA{R: 10, G: 20, B: 30, A: 255})
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, src); err != nil {
+		t.Fatal(err)
+	}
+	if err := save("cached-svc", raw.Bytes()); err != nil {
+		t.Fatalf("save raw: %v", err)
+	}
+
+	first, err := FetchShadowed(context.Background(), "cached-svc", "https://example.com/")
+	if err != nil {
+		t.Fatalf("first FetchShadowed: %v", err)
+	}
+	shadowPath, err := ShadowedCachePath("cached-svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(shadowPath); err != nil {
+		t.Fatalf("expected shadowed cache file at %s: %v", shadowPath, err)
+	}
+	// Remove raw cache to prove the second call serves directly from shadowed disk cache.
+	if rawPath, err := CachePath("cached-svc"); err == nil {
+		_ = os.Remove(rawPath)
+	}
+	second, err := FetchShadowed(context.Background(), "cached-svc", "https://example.com/")
+	if err != nil {
+		t.Fatalf("second FetchShadowed: %v", err)
+	}
+	if !bytes.Equal(first, second) {
+		t.Fatal("second FetchShadowed did not return cached shadowed bytes")
 	}
 }

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+bin_src="${repo_root}/bin/capataz"
+icon_src="${repo_root}/resources/icon.png"
+
+if [[ ! -x "${bin_src}" ]]; then
+    echo "Binary not found at ${bin_src}. Build it first with: GOTOOLCHAIN=auto just build" >&2
+    exit 1
+fi
+
+prefix="${XDG_DATA_HOME:-${HOME}/.local/share}"
+bin_dir="${HOME}/.local/bin"
+apps_dir="${prefix}/applications"
+icon_dir="${prefix}/icons/hicolor/256x256/apps"
+
+mkdir -p "${bin_dir}" "${apps_dir}" "${icon_dir}"
+install -m 0755 "${bin_src}" "${bin_dir}/capataz"
+install -m 0644 "${icon_src}" "${icon_dir}/capataz.png"
+
+cat > "${apps_dir}/capataz.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Capataz
+Comment=Desktop container for isolated web Services
+Exec=${bin_dir}/capataz
+Icon=capataz
+Terminal=false
+Categories=Network;WebBrowser;Office;
+StartupWMClass=capataz
+EOF
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "${apps_dir}" >/dev/null 2>&1 || true
+fi
+
+echo "Installed Capataz to ${bin_dir}/capataz and ${apps_dir}/capataz.desktop"

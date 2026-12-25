@@ -8,8 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -23,28 +21,43 @@ import (
 )
 
 type serviceEntry struct {
-	spec      services.Spec
-	session   *mygo.Session
-	view      *mygo.WebView
-	icon      *ui.Signal[ui.ImageSource]
-	title     *ui.Signal[string]
-	url       *ui.Signal[string]
-	unread    *ui.Signal[int]
-	suspended *ui.Signal[bool]
-	muted     *ui.Signal[bool]
-	audible   *ui.Signal[bool]
-	pid       *ui.Signal[int]
+	spec         services.Spec
+	session      *mygo.Session
+	view         *mygo.WebView
+	icon         *ui.Signal[ui.ImageSource]
+	title        *ui.Signal[string]
+	url          *ui.Signal[string]
+	unread       *ui.Signal[int]
+	suspended    *ui.Signal[bool]
+	crashed      *ui.Signal[bool]
+	muted        *ui.Signal[bool]
+	audible      *ui.Signal[bool]
+	pid          *ui.Signal[int]
+	rssKB        *ui.Signal[int64]
+	lastActiveAt time.Time
+	lifecycle    serviceLifecycle
 }
 
-type spikeApp struct {
+func (e *serviceEntry) applyLifecycle(ev serviceLifecycleEvent) {
+	if e == nil {
+		return
+	}
+	next, err := e.lifecycle.TransitionTo(ev)
+	if err != nil {
+		log.Printf("service=%s event=lifecycle_ignored cur=%s ev=%s err=%v", e.spec.ID, e.lifecycle.State(), ev, err)
+		return
+	}
+	e.suspended.Set(next == serviceSuspended)
+	e.crashed.Set(next == serviceCrashed)
+}
+
+type capatazApp struct {
 	win          *mygo.Window
 	tray         *mygo.Tray
 	bridge       *mods.Bridge
 	appCfg       services.AppConfig
-	entries      []*serviceEntry
-	railEntries  *ui.Signal[[]*serviceEntry]
-	loaded       *ui.Signal[[]*serviceEntry]
-	activeID     *ui.Signal[string]
+	registry     *serviceRegistry
+	adblock      *adblockController
 	cmdHeld      *ui.Signal[bool]
 	menuServices []*mygo.MenuItem
 	aboutOpen    *ui.Signal[bool]
@@ -55,44 +68,15 @@ type spikeApp struct {
 	navigated    *ui.Signal[int]
 	status       *ui.Signal[string]
 	quitting     bool
-	mu           sync.Mutex
-	byID         map[string]*serviceEntry
-	adMu         sync.Mutex
-	adRules      []*mygo.ContentRules
-	adReady      chan struct{}
-	adOnce       sync.Once
-	adStatus     *ui.Signal[[]adListStatus]
-	adTimedOut   atomic.Bool
-	loading      map[string]bool
+	iconLoader   func(*serviceEntry)
 }
 
-func (a *spikeApp) newEntry(spec services.Spec) *serviceEntry {
-	entry := &serviceEntry{
-		spec:      spec,
-		session:   mygo.NewSession(spec.SessionName()),
-		icon:      ui.NewSignal[ui.ImageSource](nil),
-		title:     ui.NewSignal(spec.Name),
-		url:       ui.NewSignal(spec.ResolvedURL()),
-		unread:    ui.NewSignal(0),
-		suspended: ui.NewSignal(false),
-		muted:     ui.NewSignal(false),
-		audible:   ui.NewSignal(false),
-		pid:       ui.NewSignal(0),
-	}
-	a.mu.Lock()
-	a.byID[spec.ID] = entry
-	a.mu.Unlock()
-	return entry
-}
-
-func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
-	app := &spikeApp{
+func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
+	reg := newServiceRegistry(specs)
+	app := &capatazApp{
 		appCfg:    cfg,
-		byID:      make(map[string]*serviceEntry, len(specs)),
-		adReady:   make(chan struct{}),
-		adStatus:  ui.NewSignalFunc[[]adListStatus](nil, nil),
-		loading:   make(map[string]bool),
-		loaded:    ui.NewSignalFunc[[]*serviceEntry](nil, nil),
+		registry:  reg,
+		adblock:   newAdblockController(),
 		panelMode: ui.NewSignal(panelService),
 		userAgent: cfg.EffectiveUserAgent(),
 		navigated: ui.NewSignal(0),
@@ -100,59 +84,38 @@ func newSpikeApp(specs []services.Spec, cfg services.AppConfig) *spikeApp {
 		aboutOpen: ui.NewSignal(false),
 		status:    ui.NewSignal("Ready"),
 	}
-	entries := make([]*serviceEntry, 0, len(specs))
-	for _, spec := range specs {
-		entries = append(entries, app.newEntry(spec))
-	}
-	app.entries = entries
-	app.railEntries = ui.NewSignalFunc(append([]*serviceEntry(nil), entries...), nil)
-	activeID := ""
-	for _, e := range entries {
-		if !e.spec.Disabled {
-			activeID = e.spec.ID
-			break
-		}
-	}
-	app.activeID = ui.NewSignal(activeID)
-	app.panels = newPanelState(entries, cfg)
+	app.panels = newPanelState(reg.Snapshot(), cfg)
 	app.switcher = newSwitcherState()
+	app.iconLoader = app.loadIcon
 	return app
 }
 
-func (a *spikeApp) active() *serviceEntry {
-	id := a.activeID.Get()
-	return a.byID[id]
+func (a *capatazApp) active() *serviceEntry {
+	return a.registry.Active()
 }
 
-func (a *spikeApp) ensureLoaded(e *serviceEntry) {
+func (a *capatazApp) ensureLoaded(e *serviceEntry) {
 	if e == nil || a.win == nil {
 		return
 	}
-	a.mu.Lock()
-	if e.view != nil {
-		a.mu.Unlock()
+	if a.registry.HasView(e) {
 		return
 	}
-	a.mu.Unlock()
 
-	if a.adBlockPending(e) {
-		a.mu.Lock()
-		if a.loading[e.spec.ID] {
-			a.mu.Unlock()
+	if a.adblock.Pending(e, a.appCfg.AdBlockEnabled()) {
+		if !a.registry.BeginLoading(e.spec.ID) {
 			return
 		}
-		a.loading[e.spec.ID] = true
-		a.mu.Unlock()
+		e.applyLifecycle(eventAdBlockWaitStarted)
+		readyCh := a.adblock.ReadyChan()
 		go func() {
 			select {
-			case <-a.adReady:
+			case <-readyCh:
 			case <-time.After(10 * time.Second):
-				a.adTimedOut.Store(true)
+				a.adblock.MarkTimedOut()
 			}
 			mygo.RunOnMain(func() {
-				a.mu.Lock()
-				delete(a.loading, e.spec.ID)
-				a.mu.Unlock()
+				a.registry.EndLoading(e.spec.ID)
 				a.ensureLoaded(e)
 			})
 		}()
@@ -172,7 +135,7 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 		UserAgent:            e.spec.EffectiveUserAgent(a.userAgent),
 		DevTools:             mygo.DevToolsEnabled,
 		BackgroundThrottling: mygo.ThrottlingOn,
-		ContentRules:         a.contentRulesFor(e),
+		ContentRules:         a.adblock.ContentRulesFor(e, a.appCfg.AdBlockEnabled()),
 	}
 	origin := serviceOrigin(url)
 	if origin != "" {
@@ -250,21 +213,16 @@ func (a *spikeApp) ensureLoaded(e *serviceEntry) {
 	})
 	a.wirePage(e, page)
 
-	a.mu.Lock()
-	e.view = view
-	a.mu.Unlock()
+	a.registry.SetView(e, view)
+	a.touchServiceActivity(e, time.Now())
+	e.applyLifecycle(eventWebViewCreated)
 
-	a.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
-		out := make([]*serviceEntry, len(cur)+1)
-		copy(out, cur)
-		out[len(cur)] = e
-		return out
-	})
+	a.registry.MarkLoaded(e)
 	a.status.Set(fmt.Sprintf("Loaded %s (session %s)", e.spec.Name, e.spec.SessionName()))
 	log.Printf("service=%s session=%s event=loaded url=%s", e.spec.ID, e.spec.SessionName(), url)
 }
 
-func (a *spikeApp) wirePage(e *serviceEntry, page *mygo.Page) {
+func (a *capatazApp) wirePage(e *serviceEntry, page *mygo.Page) {
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 		grant := false
 		for _, perm := range req.Permissions {
@@ -304,7 +262,8 @@ func (a *spikeApp) wirePage(e *serviceEntry, page *mygo.Page) {
 	})
 
 	page.OnRenderProcessGone(func(reason string) {
-		msg := fmt.Sprintf("%s renderer exited: %s", e.spec.Name, reason)
+		e.applyLifecycle(eventRendererExited)
+		msg := fmt.Sprintf("%s renderer exited (%s) — click Reload to recover", e.spec.Name, reason)
 		log.Printf("service=%s event=renderer_gone reason=%s", e.spec.ID, reason)
 		a.status.Set(msg)
 	})
@@ -318,13 +277,17 @@ func (a *spikeApp) wirePage(e *serviceEntry, page *mygo.Page) {
 	})
 }
 
-func (a *spikeApp) selectService(e *serviceEntry) {
+func (a *capatazApp) selectService(e *serviceEntry) {
 	a.panelMode.Set(panelService)
-	a.activeID.Set(e.spec.ID)
+	a.registry.activeID.Set(e.spec.ID)
+	a.touchServiceActivity(e, time.Now())
+	if e.lifecycle.State() == serviceCrashed {
+		a.unloadService(e)
+	}
 	a.ensureLoaded(e)
-	if e.view != nil && e.suspended.Peek() {
+	if e.view != nil && e.lifecycle.State() == serviceSuspended {
 		e.view.Page().Resume()
-		e.suspended.Set(false)
+		e.applyLifecycle(eventServiceResumed)
 		a.status.Set("Resumed " + e.spec.Name)
 	}
 	if e.view != nil {
@@ -332,15 +295,31 @@ func (a *spikeApp) selectService(e *serviceEntry) {
 	}
 }
 
-func (a *spikeApp) toggleSuspend() {
+func (a *capatazApp) reloadOrRecoverActive() {
+	e := ui.Untrack(a.active)
+	if e == nil {
+		return
+	}
+	if e.lifecycle.State() == serviceCrashed || e.view == nil {
+		a.unloadService(e)
+		a.ensureLoaded(e)
+		if e.view != nil {
+			e.view.Focus()
+		}
+		return
+	}
+	e.view.Page().Reload()
+}
+
+func (a *capatazApp) toggleSuspend() {
 	e := ui.Untrack(a.active)
 	if e == nil || e.view == nil {
 		return
 	}
 	page := e.view.Page()
-	if page.IsSuspended() || e.suspended.Peek() {
+	if page.IsSuspended() || e.lifecycle.State() == serviceSuspended {
 		page.Resume()
-		e.suspended.Set(false)
+		e.applyLifecycle(eventServiceResumed)
 		a.status.Set("Resumed " + e.spec.Name)
 		log.Printf("service=%s event=resumed", e.spec.ID)
 		return
@@ -352,13 +331,13 @@ func (a *spikeApp) toggleSuspend() {
 			a.status.Set(msg)
 			return
 		}
-		e.suspended.Set(true)
+		e.applyLifecycle(eventServiceSuspended)
 		a.status.Set("Suspended " + e.spec.Name)
 		log.Printf("service=%s event=suspended", e.spec.ID)
 	})
 }
 
-func (a *spikeApp) toggleMute() {
+func (a *capatazApp) toggleMute() {
 	e := ui.Untrack(a.active)
 	if e == nil || e.view == nil {
 		return
@@ -368,12 +347,88 @@ func (a *spikeApp) toggleMute() {
 	e.muted.Set(next)
 }
 
-func (a *spikeApp) updateTraySummary() {
+func (a *capatazApp) touchServiceActivity(e *serviceEntry, now time.Time) {
+	if e == nil {
+		return
+	}
+	a.registry.mu.Lock()
+	e.lastActiveAt = now
+	a.registry.mu.Unlock()
+}
+
+func (a *capatazApp) idleSuspendCandidates(now time.Time, idleMinutes int) []*serviceEntry {
+	if idleMinutes <= 0 {
+		return nil
+	}
+	threshold := time.Duration(idleMinutes) * time.Minute
+	activeID := a.registry.activeID.Peek()
+	entries := a.registry.Snapshot()
+	var candidates []*serviceEntry
+	a.registry.mu.Lock()
+	defer a.registry.mu.Unlock()
+	for _, e := range entries {
+		if e == nil || e.spec.ID == activeID || e.view == nil {
+			continue
+		}
+		if e.lifecycle.State() != serviceActive || e.audible.Peek() {
+			continue
+		}
+		if !e.lastActiveAt.IsZero() && now.Sub(e.lastActiveAt) >= threshold {
+			candidates = append(candidates, e)
+		}
+	}
+	return candidates
+}
+
+func (a *capatazApp) pollResourcesAndIdle(now time.Time) {
+	for _, e := range a.registry.Snapshot() {
+		pid := e.pid.Peek()
+		if pid <= 0 {
+			continue
+		}
+		if kb, ok := services.ProcessRSSKB(pid); ok {
+			e.rssKB.Set(kb)
+		}
+	}
+	for _, e := range a.idleSuspendCandidates(now, a.appCfg.IdleSuspendMinutes) {
+		entry := e
+		if entry.view == nil {
+			continue
+		}
+		entry.view.Page().Suspend(func(err error) {
+			if err != nil {
+				log.Printf("service=%s event=idle_suspend_failed err=%v", entry.spec.ID, err)
+				return
+			}
+			entry.applyLifecycle(eventServiceSuspended)
+			log.Printf("service=%s event=idle_suspended", entry.spec.ID)
+		})
+	}
+}
+
+func (a *capatazApp) startResourceMonitor(stop <-chan struct{}) {
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-ticker.C:
+				mygo.RunOnMain(func() {
+					a.pollResourcesAndIdle(now)
+				})
+			}
+		}
+	}()
+}
+
+func (a *capatazApp) updateTraySummary() {
 	if a.tray == nil {
 		return
 	}
 	total := 0
-	for _, e := range a.entries {
+	for _, e := range a.registry.Snapshot() {
 		total += e.unread.Peek()
 	}
 	if total > 0 {
@@ -385,7 +440,7 @@ func (a *spikeApp) updateTraySummary() {
 	a.tray.SetTitle("")
 }
 
-func (a *spikeApp) canNav(fn func(*mygo.Page) bool) func() bool {
+func (a *capatazApp) canNav(fn func(*mygo.Page) bool) func() bool {
 	return func() bool {
 		a.navigated.Get()
 		e := a.active()
@@ -393,7 +448,7 @@ func (a *spikeApp) canNav(fn func(*mygo.Page) bool) func() bool {
 	}
 }
 
-func (a *spikeApp) doActive(fn func(*mygo.Page)) func() {
+func (a *capatazApp) doActive(fn func(*mygo.Page)) func() {
 	return func() {
 		e := ui.Untrack(a.active)
 		if e != nil && e.view != nil {
@@ -411,18 +466,20 @@ func initial(name string) string {
 	return "?"
 }
 
-func (a *spikeApp) loadIcon(e *serviceEntry) {
+func (a *capatazApp) startLoadIcon(e *serviceEntry) {
+	if a.iconLoader == nil || e == nil {
+		return
+	}
+	go a.iconLoader(e)
+}
+
+func (a *capatazApp) loadIcon(e *serviceEntry) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	data, err := icons.Fetch(ctx, e.spec.ID, e.spec.ResolvedURL())
+	data, err := icons.FetchShadowed(ctx, e.spec.ID, e.spec.ResolvedURL())
 	if err != nil {
 		log.Printf("service=%s event=icon_missing err=%v", e.spec.ID, err)
 		return
-	}
-	if shadowed, err := icons.WithDropShadow(data); err == nil {
-		data = shadowed
-	} else {
-		log.Printf("service=%s event=icon_shadow err=%v", e.spec.ID, err)
 	}
 	mygo.RunOnMain(func() {
 		src, err := ui.DecodeImage(data)
@@ -435,9 +492,9 @@ func (a *spikeApp) loadIcon(e *serviceEntry) {
 	})
 }
 
-func (a *spikeApp) iconButton(e *serviceEntry) {
+func (a *capatazApp) iconButton(e *serviceEntry) {
 	ui.Row().Style(railSlotSt).Children(func() {
-		ui.Show(func() bool { return a.activeID.Get() == e.spec.ID }, func() {
+		ui.Show(func() bool { return a.registry.activeID.Get() == e.spec.ID }, func() {
 			ui.Box().Style(activeBarSt)
 		})
 		ui.Box().Style(iconWrapSt).Children(func() {
@@ -446,7 +503,7 @@ func (a *spikeApp) iconButton(e *serviceEntry) {
 				Tooltip(e.spec.Name).
 				TooltipPlacement(ui.Placement{Side: ui.SideRight, Align: s.Center, Offset: 10}).
 				Style(s.Dynamic(func() s.Attr {
-					if a.activeID.Get() == e.spec.ID {
+					if a.registry.activeID.Get() == e.spec.ID {
 						return iconButtonActiveSt
 					}
 					return iconButtonSt
@@ -473,11 +530,11 @@ func (a *spikeApp) iconButton(e *serviceEntry) {
 	})
 }
 
-func (a *spikeApp) openAbout() {
+func (a *capatazApp) openAbout() {
 	a.aboutOpen.Set(true)
 }
 
-func (a *spikeApp) aboutDialog() {
+func (a *capatazApp) aboutDialog() {
 	ui.Dialog(a.aboutOpen, func(panel ui.Element) {
 		panel.Style(dialogCardSt).Children(func() {
 			title := "Capataz"
@@ -498,7 +555,7 @@ func (a *spikeApp) aboutDialog() {
 	})
 }
 
-func (a *spikeApp) buildGlobalModsPreload(serviceURL string) string {
+func (a *capatazApp) buildGlobalModsPreload(serviceURL string) string {
 	ids := a.appCfg.GlobalMods
 	if len(ids) == 0 {
 		return ""
@@ -534,8 +591,8 @@ func (a *spikeApp) buildGlobalModsPreload(serviceURL string) string {
 	return mods.BuildGlobalPreloadScript(loaded)
 }
 
-func (a *spikeApp) reloadLoadedServices() {
-	loaded := append([]*serviceEntry(nil), a.loaded.Peek()...)
+func (a *capatazApp) reloadLoadedServices() {
+	loaded := append([]*serviceEntry(nil), a.registry.loaded.Peek()...)
 	for _, e := range loaded {
 		a.unloadService(e)
 	}
@@ -544,20 +601,17 @@ func (a *spikeApp) reloadLoadedServices() {
 			continue
 		}
 		a.ensureLoaded(e)
-		if a.activeID.Peek() == e.spec.ID && e.view != nil {
+		if a.registry.activeID.Peek() == e.spec.ID && e.view != nil {
 			e.view.Focus()
 		}
 	}
 }
 
-func (a *spikeApp) unloadService(e *serviceEntry) {
+func (a *capatazApp) unloadService(e *serviceEntry) {
 	if e == nil {
 		return
 	}
-	a.mu.Lock()
-	view := e.view
-	e.view = nil
-	a.mu.Unlock()
+	view := a.registry.TakeView(e)
 
 	if a.bridge != nil {
 		a.bridge.UnregisterToken(e.spec.ID)
@@ -568,22 +622,15 @@ func (a *spikeApp) unloadService(e *serviceEntry) {
 	if view == nil {
 		return
 	}
-	a.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
-		out := make([]*serviceEntry, 0, len(cur))
-		for _, item := range cur {
-			if item.spec.ID != e.spec.ID {
-				out = append(out, item)
-			}
-		}
-		return out
-	})
+	a.registry.MarkUnloaded(e)
 	e.pid.Set(0)
-	e.suspended.Set(false)
+	e.rssKB.Set(0)
 	e.audible.Set(false)
+	e.applyLifecycle(eventServiceUnloaded)
 	view.Destroy()
 }
 
-func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
+func (a *capatazApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 	ui.Column().DragWindow().Style(sidebarSt, s.Dynamic(func() s.Attr {
 		b := bar.Get()
 		top := float32(12)
@@ -594,7 +641,7 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 		}
 		return s.Of(s.Width(width), s.Padding(top, 0, 12, 0))
 	})).Children(func() {
-		ui.For(a.railEntries, func(e *serviceEntry) string { return e.spec.ID }, func(entry *serviceEntry) {
+		ui.For(a.registry.railEntries, func(e *serviceEntry) string { return e.spec.ID }, func(entry *serviceEntry) {
 			ui.Show(func() bool { return !entry.spec.Disabled }, func() {
 				a.iconButton(entry)
 			})
@@ -619,7 +666,7 @@ func (a *spikeApp) sidebar(bar ui.Reader[ui.TitleBar]) {
 	})
 }
 
-func (a *spikeApp) view() {
+func (a *capatazApp) view() {
 	ui.Current().SetTheme(capatazTheme())
 	watchUIModifiers(a)
 	a.registerShortcuts()
@@ -664,7 +711,7 @@ func (a *spikeApp) view() {
 						})
 					ui.ButtonBase().Label("Reload").Tooltip("Reload").
 						Style(toolIconBtnSt).
-						OnClick(a.doActive((*mygo.Page).Reload)).
+						OnClick(a.reloadOrRecoverActive).
 						Children(func() {
 							ui.Icon(reloadSVG).Style(s.Width(14), s.Height(14))
 						})
@@ -735,9 +782,9 @@ func (a *spikeApp) view() {
 				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, a.servicesPanel)
 				ui.Show(func() bool { return a.panelMode.Get() == panelSettings }, a.settingsPanel)
 				ui.Column().Hidden(func() bool { return a.panelMode.Get() != panelService }).Style(webviewWrapSt).Children(func() {
-					ui.For(a.loaded, loadedRowKey, func(e *serviceEntry) {
+					ui.For(a.registry.loaded, loadedRowKey, func(e *serviceEntry) {
 						ui.WebView(e.view).Style(webviewSt).Hidden(func() bool {
-							return a.activeID.Get() != e.spec.ID
+							return a.registry.activeID.Get() != e.spec.ID
 						})
 					})
 				})
@@ -751,6 +798,9 @@ func (a *spikeApp) view() {
 						pidText := "PID n/a"
 						if p := e.pid.Get(); p > 0 {
 							pidText = fmt.Sprintf("PID %d", p)
+							if kb := e.rssKB.Get(); kb > 0 {
+								pidText = fmt.Sprintf("%s (%s)", pidText, services.FormatMB(kb))
+							}
 						}
 						return fmt.Sprintf("%s | %s", pidText, services.ShortURL(e.url.Get(), 64))
 					}).Style(metaSt)
@@ -767,7 +817,7 @@ func (a *spikeApp) view() {
 	})
 }
 
-func (a *spikeApp) setupTray() {
+func (a *capatazApp) setupTray() {
 	menu := mygo.NewMenu([]*mygo.MenuItem{
 		{
 			Label: "Show Capataz",
@@ -853,7 +903,7 @@ func main() {
 		log.Printf("app config: %v", appCfgErr)
 	}
 	mygo.Theme.SetSource(mygo.ThemeDark)
-	app := newSpikeApp(specs, appCfg)
+	app := newCapatazApp(specs, appCfg)
 	mygo.BindAs("capatazui", &shortcutAPI{app: app})
 	if cfgDir, err := os.UserConfigDir(); err == nil {
 		app.bridge = mods.NewBridge(
@@ -861,7 +911,7 @@ func main() {
 			mods.NewStore(filepath.Join(cfgDir, "Capataz", "storage")),
 			func(serviceID string, count int) {
 				mygo.RunOnMain(func() {
-					if e := app.byID[serviceID]; e != nil {
+					if e := app.registry.ByID(serviceID); e != nil {
 						e.unread.Set(count)
 						app.updateTraySummary()
 					}
@@ -893,8 +943,10 @@ func main() {
 		app.status.Set("Config error: " + appCfgErr.Error())
 	}
 
+	stopMonitor := make(chan struct{})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		app.quitting = true
+		closeOnce(stopMonitor)
 	})
 
 	mygo.App.WhenReady(func() {
@@ -924,14 +976,15 @@ func main() {
 		watchNativeModifier(app)
 		app.setupTray()
 		app.startAdBlock()
+		app.startResourceMonitor(stopMonitor)
 
-		for _, entry := range app.entries {
-			go app.loadIcon(entry)
+		for _, entry := range app.registry.Snapshot() {
+			app.startLoadIcon(entry)
 		}
 
 		// Start with two embedded webviews and two persistent sessions per spike step 1.
 		preloaded := 0
-		for _, entry := range app.entries {
+		for _, entry := range app.registry.Snapshot() {
 			if entry.spec.Disabled {
 				continue
 			}

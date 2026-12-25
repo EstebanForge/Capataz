@@ -37,7 +37,7 @@ const quickSwitchPreload = `(function() {
 `
 
 type shortcutAPI struct {
-	app *spikeApp
+	app *capatazApp
 }
 
 func (s *shortcutAPI) SetModifierHeld(_ context.Context, held bool) error {
@@ -50,8 +50,8 @@ func (s *shortcutAPI) SetModifierHeld(_ context.Context, held bool) error {
 	return nil
 }
 
-func (a *spikeApp) quickServices() []*serviceEntry {
-	entries := a.railEntries.Peek()
+func (a *capatazApp) quickServices() []*serviceEntry {
+	entries := a.registry.railEntries.Peek()
 	out := make([]*serviceEntry, 0, 10)
 	for _, e := range entries {
 		if e.spec.Disabled {
@@ -65,9 +65,9 @@ func (a *spikeApp) quickServices() []*serviceEntry {
 	return out
 }
 
-func (a *spikeApp) quickIndex(e *serviceEntry) int {
+func (a *capatazApp) quickIndex(e *serviceEntry) int {
 	n := 0
-	for _, entry := range a.railEntries.Get() {
+	for _, entry := range a.registry.railEntries.Get() {
 		if entry.spec.Disabled {
 			continue
 		}
@@ -89,7 +89,7 @@ func quickLabel(n int) string {
 	return strconv.Itoa(n)
 }
 
-func (a *spikeApp) selectQuick(n int) {
+func (a *capatazApp) selectQuick(n int) {
 	list := a.quickServices()
 	if n < 1 || n > len(list) {
 		return
@@ -98,7 +98,7 @@ func (a *spikeApp) selectQuick(n int) {
 	a.selectService(list[n-1])
 }
 
-func (a *spikeApp) setupMenu() {
+func (a *capatazApp) setupMenu() {
 	items := make([]*mygo.MenuItem, 10)
 	for i := range items {
 		idx := i + 1
@@ -159,7 +159,7 @@ func (a *spikeApp) setupMenu() {
 	a.refreshMenuLabels()
 }
 
-func (a *spikeApp) registerShortcuts() {
+func (a *capatazApp) registerShortcuts() {
 	for i, key := range digitKeys {
 		slot := i + 1
 		ui.Shortcut(ui.Cmd, key, func() {
@@ -172,7 +172,7 @@ func (a *spikeApp) registerShortcuts() {
 	ui.Shortcut(0, ui.KeyEscape, a.handleEscape)
 }
 
-func (a *spikeApp) refreshMenuLabels() {
+func (a *capatazApp) refreshMenuLabels() {
 	list := a.quickServices()
 	for i, item := range a.menuServices {
 		if i < len(list) {
@@ -225,16 +225,20 @@ var (
 )
 
 type switcherState struct {
-	open     *ui.Signal[bool]
-	query    *ui.Signal[string]
-	selected *ui.Signal[int]
+	open       *ui.Signal[bool]
+	query      *ui.Signal[string]
+	selected   *ui.Signal[int]
+	filtered   *ui.Signal[[]switcherItem]
+	selectedID *ui.Signal[string]
 }
 
 func newSwitcherState() *switcherState {
 	return &switcherState{
-		open:     ui.NewSignal(false),
-		query:    ui.NewSignal(""),
-		selected: ui.NewSignal(0),
+		open:       ui.NewSignal(false),
+		query:      ui.NewSignal(""),
+		selected:   ui.NewSignal(0),
+		filtered:   ui.NewSignalFunc[[]switcherItem](nil, nil),
+		selectedID: ui.NewSignal(""),
 	}
 }
 
@@ -336,8 +340,8 @@ func isSubsequence(haystack, needle string) bool {
 	return false
 }
 
-func (a *spikeApp) selectVisibleIndex(oneBased int) {
-	e := visibleServiceAt(a.railEntries.Peek(), oneBased)
+func (a *capatazApp) selectVisibleIndex(oneBased int) {
+	e := visibleServiceAt(a.registry.railEntries.Peek(), oneBased)
 	if e == nil {
 		return
 	}
@@ -345,7 +349,7 @@ func (a *spikeApp) selectVisibleIndex(oneBased int) {
 	a.selectService(e)
 }
 
-func (a *spikeApp) toggleSwitcher() {
+func (a *capatazApp) toggleSwitcher() {
 	if a.switcher.open.Peek() {
 		a.switcher.open.Set(false)
 		return
@@ -355,17 +359,14 @@ func (a *spikeApp) toggleSwitcher() {
 	a.switcher.open.Set(true)
 }
 
-func (a *spikeApp) reloadActive() {
+func (a *capatazApp) reloadActive() {
 	if a.panelMode.Peek() != panelService {
 		return
 	}
-	e := ui.Untrack(a.active)
-	if e != nil && e.view != nil {
-		e.view.Page().Reload()
-	}
+	a.reloadOrRecoverActive()
 }
 
-func (a *spikeApp) handleEscape() {
+func (a *capatazApp) handleEscape() {
 	if a.aboutOpen.Peek() {
 		a.aboutOpen.Set(false)
 		return
@@ -375,8 +376,8 @@ func (a *spikeApp) handleEscape() {
 	}
 }
 
-func (a *spikeApp) moveSwitcherSelection(delta int) {
-	items := filterSwitcherItems(a.railEntries.Peek(), a.switcher.query.Peek())
+func (a *capatazApp) moveSwitcherSelection(delta int) {
+	items := filterSwitcherItems(a.registry.railEntries.Peek(), a.switcher.query.Peek())
 	if len(items) == 0 {
 		a.switcher.selected.Set(0)
 		return
@@ -389,8 +390,8 @@ func (a *spikeApp) moveSwitcherSelection(delta int) {
 	a.switcher.selected.Set(next)
 }
 
-func (a *spikeApp) confirmSwitcherSelection() {
-	items := filterSwitcherItems(a.railEntries.Peek(), a.switcher.query.Peek())
+func (a *capatazApp) confirmSwitcherSelection() {
+	items := filterSwitcherItems(a.registry.railEntries.Peek(), a.switcher.query.Peek())
 	if len(items) == 0 {
 		return
 	}
@@ -402,7 +403,7 @@ func (a *spikeApp) confirmSwitcherSelection() {
 	a.selectService(items[idx].Entry)
 }
 
-func (a *spikeApp) quickSwitcherDialog() {
+func (a *capatazApp) quickSwitcherDialog() {
 	ui.Dialog(a.switcher.open, func(panel ui.Element) {
 		panel.Style(switcherDialogSt).Children(func() {
 			ui.Text("Quick Switcher").Style(s.FontSize(15), s.FontWeight(s.Bold))
@@ -428,22 +429,33 @@ func (a *spikeApp) quickSwitcherDialog() {
 			ui.Watch(a.switcher.query.Get, func(_, _ string) {
 				a.switcher.selected.Set(0)
 			})
+			ui.WatchFunc(func() []switcherItem {
+				return filterSwitcherItems(a.registry.railEntries.Get(), a.switcher.query.Get())
+			}, func(items, _ []switcherItem) {
+				a.switcher.filtered.Set(items)
+			}, nil)
+			ui.Watch(func() string {
+				items := a.switcher.filtered.Get()
+				idx := a.switcher.selected.Get()
+				if idx >= 0 && idx < len(items) {
+					return items[idx].Entry.spec.ID
+				}
+				return ""
+			}, func(id, _ string) {
+				a.switcher.selectedID.Set(id)
+			})
 			ui.Column().Style(switcherListSt).Children(func() {
 				ui.Show(func() bool {
-					return len(filterSwitcherItems(a.railEntries.Get(), a.switcher.query.Get())) == 0
+					return len(a.switcher.filtered.Get()) == 0
 				}, func() {
 					ui.Text("No matching Services").Style(mutedSt, s.Padding(8, 4))
 				}, func() {
-					ui.For(func() []switcherItem {
-						return filterSwitcherItems(a.railEntries.Get(), a.switcher.query.Get())
-					}, func(item switcherItem) string {
+					ui.For(a.switcher.filtered, func(item switcherItem) string {
 						return item.Entry.spec.ID
 					}, func(item switcherItem) {
 						e := item.Entry
 						ui.Row().Style(s.Dynamic(func() s.Attr {
-							items := filterSwitcherItems(a.railEntries.Get(), a.switcher.query.Get())
-							idx := a.switcher.selected.Get()
-							if idx >= 0 && idx < len(items) && items[idx].Entry.spec.ID == e.spec.ID {
+							if a.switcher.selectedID.Get() == e.spec.ID {
 								return panelRowActiveSt
 							}
 							return panelRowSt

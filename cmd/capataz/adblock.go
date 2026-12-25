@@ -7,9 +7,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/EstebanForge/Capataz/internal/adblock"
 )
@@ -22,8 +25,61 @@ type adListStatus struct {
 	Ready   bool
 }
 
-func (a *spikeApp) adBlockNeeded() bool {
-	for _, e := range a.entries {
+type adblockController struct {
+	mu       sync.Mutex
+	rules    []*mygo.ContentRules
+	ready    chan struct{}
+	gen      uint64
+	cancel   context.CancelFunc
+	status   *ui.Signal[[]adListStatus]
+	timedOut atomic.Bool
+}
+
+func newAdblockController() *adblockController {
+	return &adblockController{
+		ready:  make(chan struct{}),
+		status: ui.NewSignalFunc[[]adListStatus](nil, nil),
+	}
+}
+
+func (c *adblockController) ReadyChan() chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ready
+}
+
+func (c *adblockController) MarkTimedOut() {
+	c.timedOut.Store(true)
+}
+
+func (c *adblockController) Pending(e *serviceEntry, globalEnabled bool) bool {
+	if e == nil || !e.spec.EffectiveAdBlock(globalEnabled) || c.timedOut.Load() {
+		return false
+	}
+	select {
+	case <-c.ReadyChan():
+		return false
+	default:
+		return true
+	}
+}
+
+func (c *adblockController) ContentRulesFor(e *serviceEntry, globalEnabled bool) []*mygo.ContentRules {
+	if e == nil || !e.spec.EffectiveAdBlock(globalEnabled) {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.rules) == 0 {
+		return nil
+	}
+	out := make([]*mygo.ContentRules, len(c.rules))
+	copy(out, c.rules)
+	return out
+}
+
+func (a *capatazApp) adBlockNeeded() bool {
+	for _, e := range a.registry.Snapshot() {
 		if e.spec.EffectiveAdBlock(a.appCfg.AdBlockEnabled()) {
 			return true
 		}
@@ -31,146 +87,210 @@ func (a *spikeApp) adBlockNeeded() bool {
 	return false
 }
 
-func (a *spikeApp) adBlockPending(e *serviceEntry) bool {
-	if e == nil || !e.spec.EffectiveAdBlock(a.appCfg.AdBlockEnabled()) || a.adTimedOut.Load() {
-		return false
-	}
-	select {
-	case <-a.adReady:
-		return false
-	default:
-		return true
-	}
-}
-
-func (a *spikeApp) contentRulesFor(e *serviceEntry) []*mygo.ContentRules {
-	if e == nil || !e.spec.EffectiveAdBlock(a.appCfg.AdBlockEnabled()) {
-		return nil
-	}
-	a.adMu.Lock()
-	defer a.adMu.Unlock()
-	if len(a.adRules) == 0 {
-		return nil
-	}
-	out := make([]*mygo.ContentRules, len(a.adRules))
-	copy(out, a.adRules)
-	return out
-}
-
 // startAdBlock fetches, converts, and compiles filter lists off the main
-// thread. It runs once and closes adReady when done.
-func (a *spikeApp) startAdBlock() {
-	a.adOnce.Do(func() {
-		if !a.adBlockNeeded() {
-			close(a.adReady)
+// thread at startup.
+func (a *capatazApp) startAdBlock() {
+	a.reloadAdBlock(false)
+}
+
+// reloadAdBlock cancels any in-flight list preparation, recompiles the active
+// filter lists off the main thread, and applies them to loaded Services.
+func (a *capatazApp) reloadAdBlock(applyExisting bool) {
+	c := a.adblock
+	c.mu.Lock()
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
+	c.gen++
+	gen := c.gen
+	ready := c.ready
+	if ready == nil {
+		ready = make(chan struct{})
+		c.ready = ready
+	}
+	if applyExisting {
+		select {
+		case <-ready:
+			ready = make(chan struct{})
+			c.ready = ready
+		default:
+		}
+	}
+	c.timedOut.Store(false)
+
+	if !a.adBlockNeeded() {
+		c.rules = nil
+		c.mu.Unlock()
+		closeOnce(ready)
+		mygo.RunOnMain(func() {
+			c.status.Set(nil)
+			if applyExisting {
+				a.applyAdBlockToPages(true)
+			}
+		})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	c.cancel = cancel
+	disabledIDs := append([]string(nil), a.appCfg.AdBlockDisabledLists...)
+	c.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		defer closeOnce(ready)
+		cacheDir := ""
+		if dir, err := os.UserCacheDir(); err == nil {
+			cacheDir = filepath.Join(dir, "Capataz", "adblock")
+		} else {
+			log.Printf("adblock event=cache_dir_error err=%v", err)
+			cacheDir = filepath.Join(os.TempDir(), "capataz-adblock")
+		}
+		disabled := make(map[string]bool, len(disabledIDs))
+		for _, id := range disabledIDs {
+			disabled[id] = true
+		}
+		var sources []adblock.Source
+		for _, src := range adblock.DefaultSources() {
+			if !disabled[src.ID] {
+				sources = append(sources, src)
+			}
+		}
+		if len(sources) == 0 {
+			c.mu.Lock()
+			if c.gen == gen {
+				c.rules = nil
+			}
+			c.mu.Unlock()
+			log.Printf("adblock event=no_lists")
+			mygo.RunOnMain(func() {
+				c.status.Set(nil)
+				if applyExisting {
+					a.applyAdBlockToPages(true)
+				}
+			})
 			return
 		}
-		disabledIDs := append([]string(nil), a.appCfg.AdBlockDisabledLists...)
-		go func() {
-			defer close(a.adReady)
-			cacheDir := ""
-			if dir, err := os.UserCacheDir(); err == nil {
-				cacheDir = filepath.Join(dir, "Capataz", "adblock")
-			} else {
-				log.Printf("adblock event=cache_dir_error err=%v", err)
-				cacheDir = filepath.Join(os.TempDir(), "capataz-adblock")
+		mgr := &adblock.Manager{Dir: cacheDir, Sources: sources}
+		lists, err := mgr.Prepare(ctx)
+		if err != nil {
+			log.Printf("adblock event=prepare_error err=%v", err)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		byID := make(map[string]adblock.CompiledList, len(lists))
+		for _, l := range lists {
+			byID[l.ID] = l
+		}
+		statuses := make([]adListStatus, 0, len(adblock.DefaultSources()))
+		for _, src := range adblock.DefaultSources() {
+			st := adListStatus{ID: src.ID, Name: src.Name}
+			if l, ok := byID[src.ID]; ok {
+				st.Kept = l.Stats.Total - l.Stats.Dropped
+				st.Dropped = l.Stats.Dropped
+				st.Ready = true
 			}
-			disabled := make(map[string]bool, len(disabledIDs))
-			for _, id := range disabledIDs {
-				disabled[id] = true
-			}
-			var sources []adblock.Source
-			for _, src := range adblock.DefaultSources() {
-				if !disabled[src.ID] {
-					sources = append(sources, src)
+			statuses = append(statuses, st)
+		}
+		var compiled []*mygo.ContentRules
+		for _, list := range lists {
+			log.Printf("adblock list=%s kept=%d dropped=%d network=%d cosmetic=%d exception=%d reasons=%v",
+				list.ID, list.Stats.Total-list.Stats.Dropped, list.Stats.Dropped,
+				list.Stats.Network, list.Stats.Cosmetic, list.Stats.Exception, list.Stats.Reasons)
+			for i, raw := range list.Rules {
+				id := fmt.Sprintf("capataz-%s-%d", list.ID, i)
+				chunkRules, keptRaw, pruned := compileChunk(id, raw)
+				compiled = append(compiled, chunkRules...)
+				if pruned && len(keptRaw) > 0 {
+					if cleaned, err := json.Marshal(keptRaw); err == nil {
+						if err := mgr.SaveChunk(list.ID, i, cleaned); err != nil {
+							log.Printf("adblock id=%s event=cache_prune_error err=%v", id, err)
+						}
+					}
 				}
 			}
-			if len(sources) == 0 {
-				log.Printf("adblock event=no_lists")
-				return
-			}
-			mgr := &adblock.Manager{Dir: cacheDir, Sources: sources}
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			lists, err := mgr.Prepare(ctx)
-			if err != nil {
-				log.Printf("adblock event=prepare_error err=%v", err)
-			}
-			byID := make(map[string]adblock.CompiledList, len(lists))
-			for _, l := range lists {
-				byID[l.ID] = l
-			}
-			statuses := make([]adListStatus, 0, len(adblock.DefaultSources()))
-			for _, src := range adblock.DefaultSources() {
-				st := adListStatus{ID: src.ID, Name: src.Name}
-				if l, ok := byID[src.ID]; ok {
-					st.Kept = l.Stats.Total - l.Stats.Dropped
-					st.Dropped = l.Stats.Dropped
-					st.Ready = true
-				}
-				statuses = append(statuses, st)
-			}
-			mygo.RunOnMain(func() { a.adStatus.Set(statuses) })
-			var compiled []*mygo.ContentRules
-			for _, list := range lists {
-				log.Printf("adblock list=%s kept=%d dropped=%d network=%d cosmetic=%d exception=%d reasons=%v",
-					list.ID, list.Stats.Total-list.Stats.Dropped, list.Stats.Dropped,
-					list.Stats.Network, list.Stats.Cosmetic, list.Stats.Exception, list.Stats.Reasons)
-				for i, raw := range list.Rules {
-					id := fmt.Sprintf("capataz-%s-%d", list.ID, i)
-					compiled = append(compiled, compileChunk(id, raw)...)
-				}
-			}
-			a.adMu.Lock()
-			a.adRules = compiled
-			a.adMu.Unlock()
-			log.Printf("adblock event=ready lists=%d chunks=%d", len(lists), len(compiled))
-			mygo.RunOnMain(func() { a.applyAdBlockToPages(true) })
-		}()
-	})
+		}
+		c.mu.Lock()
+		if c.gen != gen {
+			c.mu.Unlock()
+			return
+		}
+		c.rules = compiled
+		c.mu.Unlock()
+		log.Printf("adblock event=ready lists=%d chunks=%d", len(lists), len(compiled))
+		mygo.RunOnMain(func() {
+			c.status.Set(statuses)
+			a.applyAdBlockToPages(true)
+		})
+	}()
+}
+
+func closeOnce(ch chan struct{}) {
+	if ch == nil {
+		return
+	}
+	select {
+	case <-ch:
+	default:
+		close(ch)
+	}
 }
 
 // compileChunk compiles one JSON rule array. If the engine rejects it, the
 // array is split in halves until the offending rule is isolated and dropped.
-func compileChunk(id, data string) []*mygo.ContentRules {
+// When pruned is true, keptRaw holds the surviving rules so callers can persist
+// the cleaned chunk back to disk and avoid bisecting on future launches.
+func compileChunk(id, data string) (compiled []*mygo.ContentRules, keptRaw []json.RawMessage, pruned bool) {
 	rules, err := mygo.CompileContentRules(id, data)
 	if err == nil {
-		return []*mygo.ContentRules{rules}
+		return []*mygo.ContentRules{rules}, nil, false
 	}
 	var raw []json.RawMessage
 	if jerr := json.Unmarshal([]byte(data), &raw); jerr != nil || len(raw) <= 1 {
 		log.Printf("adblock id=%s event=compile_error dropped_rules=1 err=%v", id, err)
-		return nil
+		return nil, nil, true
 	}
 	mid := len(raw) / 2
 	left, lerr := json.Marshal(raw[:mid])
 	right, rerr := json.Marshal(raw[mid:])
 	if lerr != nil || rerr != nil {
 		log.Printf("adblock id=%s event=compile_error err=%v", id, err)
-		return nil
+		return nil, nil, true
 	}
-	out := compileChunk(id+".a", string(left))
-	out = append(out, compileChunk(id+".b", string(right))...)
-	return out
+	leftRules, leftKept, leftPruned := compileChunk(id+".a", string(left))
+	if !leftPruned {
+		leftKept = raw[:mid]
+	}
+	rightRules, rightKept, rightPruned := compileChunk(id+".b", string(right))
+	if !rightPruned {
+		rightKept = raw[mid:]
+	}
+	out := append(leftRules, rightRules...)
+	kept := make([]json.RawMessage, 0, len(leftKept)+len(rightKept))
+	kept = append(kept, leftKept...)
+	kept = append(kept, rightKept...)
+	return out, kept, true
 }
 
-func (a *spikeApp) applyAdBlockToPages(reload bool) {
-	a.mu.Lock()
-	entries := append([]*serviceEntry(nil), a.entries...)
+func (a *capatazApp) applyAdBlockToPages(reload bool) {
+	entries := a.registry.Snapshot()
 	views := make(map[string]*mygo.WebView, len(entries))
+	a.registry.mu.Lock()
 	for _, e := range entries {
 		if e.view != nil {
 			views[e.spec.ID] = e.view
 		}
 	}
-	a.mu.Unlock()
+	a.registry.mu.Unlock()
 	for _, e := range entries {
 		view := views[e.spec.ID]
 		if view == nil {
 			continue
 		}
 		page := view.Page()
-		rules := a.contentRulesFor(e)
+		rules := a.adblock.ContentRulesFor(e, a.appCfg.AdBlockEnabled())
 		mygo.RunOnMain(func() {
 			page.SetContentRules(rules...)
 			if reload && len(rules) > 0 {

@@ -32,8 +32,8 @@ func TestDefaultServices(t *testing.T) {
 		if svc.SessionName() == "" {
 			t.Fatalf("empty session name for %q", svc.ID)
 		}
-		if got := svc.EffectiveUserAgent(""); got != SafariMacUserAgent {
-			t.Fatalf("%s user agent = %q, want %q", svc.ID, got, SafariMacUserAgent)
+		if got := svc.EffectiveUserAgent(""); got != DefaultUserAgent() {
+			t.Fatalf("%s user agent = %q, want %q", svc.ID, got, DefaultUserAgent())
 		}
 	}
 }
@@ -355,8 +355,14 @@ func TestLoadAppConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAppConfig() error: %v", err)
 	}
-	if cfg.EffectiveUserAgent() != SafariMacUserAgent {
+	if cfg.EffectiveUserAgent() != DefaultUserAgent() {
 		t.Fatalf("defaults = %+v", cfg)
+	}
+	if DefaultUserAgentForOS("darwin") != SafariMacUserAgent {
+		t.Fatalf("darwin UA = %q, want SafariMacUserAgent", DefaultUserAgentForOS("darwin"))
+	}
+	if DefaultUserAgentForOS("linux") != LinuxWebKitUserAgent {
+		t.Fatalf("linux UA = %q, want LinuxWebKitUserAgent", DefaultUserAgentForOS("linux"))
 	}
 }
 

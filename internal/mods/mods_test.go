@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/EstebanForge/Capataz/internal/netguard"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -395,11 +397,11 @@ func TestDoHTTPRedirectRecomputesInjectedHeaders(t *testing.T) {
 
 func TestBlockNonPublicIP(t *testing.T) {
 	for _, addr := range []string{"127.0.0.1:443", "[::1]:443", "10.0.0.1:443", "192.168.1.1:443", "169.254.1.1:443", "0.0.0.0:443", "100.64.0.1:443"} {
-		if err := blockNonPublicIP("tcp", addr, nil); err == nil {
+		if err := netguard.BlockNonPublicIP("tcp", addr, nil); err == nil {
 			t.Fatalf("expected %s to be blocked", addr)
 		}
 	}
-	if err := blockNonPublicIP("tcp", "93.184.216.34:443", nil); err != nil {
+	if err := netguard.BlockNonPublicIP("tcp", "93.184.216.34:443", nil); err != nil {
 		t.Fatalf("expected public address to be allowed: %v", err)
 	}
 }

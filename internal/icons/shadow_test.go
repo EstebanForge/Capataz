@@ -52,3 +52,23 @@ func TestWithDropShadowInvalid(t *testing.T) {
 		t.Fatal("expected error for invalid image bytes")
 	}
 }
+
+func BenchmarkWithDropShadow(b *testing.B) {
+	src := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+	for y := 8; y < 56; y++ {
+		for x := 8; x < 56; x++ {
+			src.SetNRGBA(x, y, color.NRGBA{R: 255, G: 120, B: 40, A: 255})
+		}
+	}
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, src); err != nil {
+		b.Fatal(err)
+	}
+	data := raw.Bytes()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := WithDropShadow(data); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

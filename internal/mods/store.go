@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+
+	"github.com/EstebanForge/Capataz/internal/fsutil"
 )
 
 const (
@@ -70,33 +72,7 @@ func (s *Store) writeLocked(modID string, m map[string]string) error {
 	if len(data) > maxStoreBytes {
 		return fmt.Errorf("mods: store exceeds %d bytes", maxStoreBytes)
 	}
-	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(s.baseDir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, data, 0o600)
 }
 
 // Get returns the value for key and whether it exists.

@@ -20,6 +20,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/EstebanForge/Capataz/internal/fsutil"
+	"github.com/EstebanForge/Capataz/internal/netguard"
 )
 
 const (
@@ -51,6 +54,15 @@ func CachePath(id string) (string, error) {
 	return filepath.Join(dir, id+".png"), nil
 }
 
+// ShadowedCachePath returns the cached drop-shadowed PNG path for a service id.
+func ShadowedCachePath(id string) (string, error) {
+	dir, err := CacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, id+".shadow-v1.png"), nil
+}
+
 // Cached returns the cached icon bytes for id when present.
 func Cached(id string) ([]byte, bool) {
 	path, err := CachePath(id)
@@ -64,6 +76,28 @@ func Cached(id string) ([]byte, bool) {
 	return data, true
 }
 
+// FetchShadowed returns the drop-shadowed PNG for id, serving the shadowed
+// disk cache when available so startup avoids repeated blur and PNG encoding.
+func FetchShadowed(ctx context.Context, id, pageURL string) ([]byte, error) {
+	if path, err := ShadowedCachePath(id); err == nil {
+		if data, readErr := os.ReadFile(path); readErr == nil && len(data) > 0 {
+			return data, nil
+		}
+	}
+	raw, err := Fetch(ctx, id, pageURL)
+	if err != nil {
+		return nil, err
+	}
+	shadowed, err := WithDropShadow(raw)
+	if err != nil {
+		return raw, nil
+	}
+	if path, pathErr := ShadowedCachePath(id); pathErr == nil {
+		_ = fsutil.WriteFileAtomic(path, shadowed, 0o644)
+	}
+	return shadowed, nil
+}
+
 // Fetch returns a PNG icon for the service, using the cache when present.
 func Fetch(ctx context.Context, id, pageURL string) ([]byte, error) {
 	if data, ok := Cached(id); ok {
@@ -73,29 +107,42 @@ func Fetch(ctx context.Context, id, pageURL string) ([]byte, error) {
 	if host == "" {
 		return nil, fmt.Errorf("icons: no host in %q", pageURL)
 	}
-	client := &http.Client{
-		Timeout:       5 * time.Second,
-		CheckRedirect: checkRedirect,
-	}
+	client := netguard.NewPublicHTTPClient(5 * time.Second)
+	client.CheckRedirect = checkRedirect
 
-	urls := make([]string, 0, 10)
-	urls = append(urls, "https://"+host+"/favicon.ico", "https://"+host+"/favicon.png", "https://"+host+"/favicon.jpg")
-	urls = append(urls, scrapeIconLinks(ctx, client, "https://"+host+"/")...)
+	direct := []string{
+		"https://" + host + "/favicon.ico",
+		"https://" + host + "/favicon.png",
+		"https://" + host + "/favicon.jpg",
+	}
+	if data, ok := fetchFirstPNG(ctx, client, id, direct); ok {
+		return data, nil
+	}
+	if scraped := scrapeIconLinks(ctx, client, "https://"+host+"/"); len(scraped) > 0 {
+		if data, ok := fetchFirstPNG(ctx, client, id, scraped); ok {
+			return data, nil
+		}
+	}
+	fallback := make([]string, 0, 2)
 	for _, domain := range googleDomains(host) {
-		urls = append(urls, "https://www.google.com/s2/favicons?domain="+url.QueryEscape(domain)+"&sz=64")
+		fallback = append(fallback, "https://www.google.com/s2/favicons?domain="+url.QueryEscape(domain)+"&sz=64")
 	}
+	if data, ok := fetchFirstPNG(ctx, client, id, fallback); ok {
+		return data, nil
+	}
+	return nil, errors.New("icons: no icon found")
+}
 
+func fetchFirstPNG(ctx context.Context, client *http.Client, id string, urls []string) ([]byte, bool) {
 	for _, u := range urls {
 		data, err := fetchPNG(ctx, client, u)
 		if err != nil {
 			continue
 		}
-		if err := save(id, data); err != nil {
-			return data, nil
-		}
-		return data, nil
+		_ = save(id, data)
+		return data, true
 	}
-	return nil, errors.New("icons: no icon found")
+	return nil, false
 }
 
 func save(id string, data []byte) error {
@@ -103,36 +150,7 @@ func save(id string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, id+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, data, 0o644)
 }
 
 func hostOf(raw string) string {
@@ -378,28 +396,7 @@ func hostAllowed(host string) bool {
 		return false
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		return isPublicIP(ip)
+		return netguard.IsPublicIP(ip)
 	}
 	return true
-}
-
-func isPublicIP(ip net.IP) bool {
-	if v4 := ip.To4(); v4 != nil {
-		switch {
-		case v4[0] == 0,
-			v4[0] == 10,
-			v4[0] == 127,
-			v4[0] == 169 && v4[1] == 254,
-			v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31,
-			v4[0] == 192 && v4[1] == 168,
-			v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127,
-			v4[0] == 192 && v4[1] == 0 && v4[2] == 0,
-			v4[0] == 198 && (v4[1] == 18 || v4[1] == 19),
-			v4[0] >= 224:
-			return false
-		}
-		return true
-	}
-	return !ip.IsLoopback() && !ip.IsMulticast() && !ip.IsUnspecified() &&
-		!ip.IsLinkLocalUnicast() && !ip.IsPrivate()
 }

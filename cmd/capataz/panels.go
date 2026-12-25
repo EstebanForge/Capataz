@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -186,6 +187,7 @@ type panelState struct {
 	setUA          *ui.Signal[string]
 	setGlobalMods  *ui.Signal[string]
 	setCloseToTray *ui.Signal[bool]
+	setIdleSuspend *ui.Signal[string]
 	setAdBlock     *ui.Signal[bool]
 	adListEnabled  map[string]*ui.Signal[bool]
 
@@ -225,6 +227,7 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig) *panelState 
 		setUA:             ui.NewSignal(cfg.UserAgent),
 		setGlobalMods:     ui.NewSignal(strings.Join(cfg.GlobalMods, ", ")),
 		setCloseToTray:    ui.NewSignal(cfg.CloseToTray),
+		setIdleSuspend:    ui.NewSignal(strconv.Itoa(cfg.IdleSuspendMinutes)),
 		setAdBlock:        ui.NewSignal(cfg.AdBlockEnabled()),
 		adBlockGlobal:     cfg.AdBlockEnabled(),
 		adListEnabled:     make(map[string]*ui.Signal[bool]),
@@ -381,7 +384,7 @@ func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
 	return sig
 }
 
-func (a *spikeApp) openServices() {
+func (a *capatazApp) openServices() {
 	if e := a.selectedPanelEntry(); e != nil {
 		a.panels.loadEntry(e)
 	}
@@ -389,10 +392,11 @@ func (a *spikeApp) openServices() {
 	a.status.Set("Services & Mods")
 }
 
-func (a *spikeApp) openSettings() {
+func (a *capatazApp) openSettings() {
 	a.panels.setUA.Set(a.appCfg.UserAgent)
 	a.panels.setGlobalMods.Set(strings.Join(a.appCfg.GlobalMods, ", "))
 	a.panels.setCloseToTray.Set(a.appCfg.CloseToTray)
+	a.panels.setIdleSuspend.Set(strconv.Itoa(a.appCfg.IdleSuspendMinutes))
 	a.panels.setAdBlock.Set(a.appCfg.AdBlockEnabled())
 	a.panels.adBlockGlobal = a.appCfg.AdBlockEnabled()
 	disabled := make(map[string]bool, len(a.appCfg.AdBlockDisabledLists))
@@ -408,7 +412,7 @@ func (a *spikeApp) openSettings() {
 	a.status.Set("Settings")
 }
 
-func (a *spikeApp) selectedPanelEntry() *serviceEntry {
+func (a *capatazApp) selectedPanelEntry() *serviceEntry {
 	id := a.panels.selectedID.Peek()
 	for _, e := range a.panels.svcList.Peek() {
 		if e.spec.ID == id {
@@ -422,7 +426,7 @@ func (a *spikeApp) selectedPanelEntry() *serviceEntry {
 	return nil
 }
 
-func (a *spikeApp) saveAllSpecs(msg string) {
+func (a *capatazApp) saveAllSpecs(msg string) {
 	list := a.panels.svcList.Peek()
 	specs := make([]services.Spec, 0, len(list))
 	for _, e := range list {
@@ -433,15 +437,12 @@ func (a *spikeApp) saveAllSpecs(msg string) {
 		log.Printf("services save: %v", err)
 		return
 	}
-	a.mu.Lock()
-	a.entries = append([]*serviceEntry(nil), list...)
-	a.mu.Unlock()
-	a.railEntries.Set(append([]*serviceEntry(nil), list...))
+	a.registry.ReplaceAll(list)
 	a.refreshMenuLabels()
 	a.status.Set(msg)
 }
 
-func (a *spikeApp) moveService(id string, delta int) {
+func (a *capatazApp) moveService(id string, delta int) {
 	cur := a.panels.svcList.Peek()
 	idx := -1
 	for i, e := range cur {
@@ -461,7 +462,7 @@ func (a *spikeApp) moveService(id string, delta int) {
 	a.saveAllSpecs("Reordered services (saved to services.json)")
 }
 
-func (a *spikeApp) saveSelectedService() {
+func (a *capatazApp) saveSelectedService() {
 	e := a.selectedPanelEntry()
 	if e == nil {
 		return
@@ -495,12 +496,12 @@ func (a *spikeApp) saveSelectedService() {
 	if a.bridge != nil && revokeTokenOnSave(oldSpec, e.spec) {
 		a.bridge.UnregisterToken(e.spec.ID)
 	}
-	if e.spec.Disabled && a.activeID.Peek() == e.spec.ID {
-		a.activeID.Set(firstEnabledID(a.panels.svcList.Peek()))
+	if e.spec.Disabled && a.registry.activeID.Peek() == e.spec.ID {
+		a.registry.activeID.Set(firstEnabledID(a.panels.svcList.Peek()))
 	}
 	if e.view != nil && (e.spec.Disabled || needsReloadOnSave(oldSpec, e.spec)) {
 		a.unloadService(e)
-		if !e.spec.Disabled && a.activeID.Peek() == e.spec.ID {
+		if !e.spec.Disabled && a.registry.activeID.Peek() == e.spec.ID {
 			a.ensureLoaded(e)
 		}
 	}
@@ -534,7 +535,7 @@ func revokeTokenOnSave(old, cur services.Spec) bool {
 		(cur.ModDisabled && !old.ModDisabled)
 }
 
-func (a *spikeApp) confirmAddService() {
+func (a *capatazApp) confirmAddService() {
 	presetID := a.panels.addPreset.Peek()
 	name := strings.TrimSpace(a.panels.addName.Peek())
 	rawURL := strings.TrimSpace(a.panels.addURL.Peek())
@@ -550,7 +551,7 @@ func (a *spikeApp) confirmAddService() {
 		base = presetID
 	}
 	spec := services.Spec{
-		ID:         a.allocServiceID(base),
+		ID:         a.registry.AllocID(base),
 		Name:       name,
 		URL:        rawURL,
 		InAppHosts: splitCSV(a.panels.addHosts.Peek()),
@@ -570,29 +571,16 @@ func (a *spikeApp) confirmAddService() {
 		a.status.Set("Add failed: " + err.Error())
 		return
 	}
-	entry := a.newEntry(spec)
+	entry := a.registry.Add(spec)
 	next := append(append([]*serviceEntry(nil), a.panels.svcList.Peek()...), entry)
 	a.panels.svcList.Set(next)
 	a.panels.loadEntry(entry)
 	a.panels.addOpen.Set(false)
 	a.saveAllSpecs("Added " + spec.Name + " (saved to services.json)")
-	go a.loadIcon(entry)
+	a.startLoadIcon(entry)
 }
 
-// allocServiceID returns base when unused, otherwise base-2, base-3, ...
-func (a *spikeApp) allocServiceID(base string) string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	id := base
-	for i := 2; ; i++ {
-		if _, exists := a.byID[id]; !exists {
-			return id
-		}
-		id = fmt.Sprintf("%s-%d", base, i)
-	}
-}
-
-func (a *spikeApp) confirmRemoveService() {
+func (a *capatazApp) confirmRemoveService() {
 	id := a.panels.removeTargetID.Peek()
 	delData := a.panels.removeDeleteData.Peek()
 	if id == "" {
@@ -608,9 +596,7 @@ func (a *spikeApp) confirmRemoveService() {
 		}
 		next = append(next, e)
 	}
-	a.mu.Lock()
-	delete(a.byID, id)
-	a.mu.Unlock()
+	a.registry.Delete(id)
 	if removed != nil {
 		a.unloadService(removed)
 	}
@@ -624,14 +610,17 @@ func (a *spikeApp) confirmRemoveService() {
 		if dir, err := icons.CachePath(id); err == nil {
 			_ = os.Remove(dir)
 		}
+		if dir, err := icons.ShadowedCachePath(id); err == nil {
+			_ = os.Remove(dir)
+		}
 	}
 	if len(next) > 0 {
 		a.panels.loadEntry(next[0])
 	} else {
 		a.panels.selectedID.Set("")
 	}
-	if a.activeID.Peek() == id {
-		a.activeID.Set(firstEnabledID(next))
+	if a.registry.activeID.Peek() == id {
+		a.registry.activeID.Set(firstEnabledID(next))
 	}
 	msg := "Removed " + id + " from services.json"
 	if delData {
@@ -640,7 +629,7 @@ func (a *spikeApp) confirmRemoveService() {
 	a.saveAllSpecs(msg)
 }
 
-func (a *spikeApp) panelHeader(title string, right func()) {
+func (a *capatazApp) panelHeader(title string, right func()) {
 	bar := ui.Current().TitleBar()
 	ui.Row().DragWindow().Style(toolbarSt, s.Dynamic(func() s.Attr {
 		b := bar.Get()
@@ -664,7 +653,7 @@ func (a *spikeApp) panelHeader(title string, right func()) {
 	})
 }
 
-func (a *spikeApp) servicesPanel() {
+func (a *capatazApp) servicesPanel() {
 	ui.Row().Style(panelSplitSt).Children(func() {
 		// Left service list pane.
 		ui.Column().Style(panelListSt).Children(func() {
@@ -889,7 +878,7 @@ func (a *spikeApp) servicesPanel() {
 	})
 }
 
-func (a *spikeApp) settingsPanel() {
+func (a *capatazApp) settingsPanel() {
 	servicesPath, _ := services.ConfigPath()
 	appPath, _ := services.AppConfigPath()
 	modsDir, _ := mods.BaseDir()
@@ -902,7 +891,7 @@ func (a *spikeApp) settingsPanel() {
 			ui.Text("General").Style(s.FontSize(14), s.FontWeight(s.Semibold))
 			ui.Switch(a.panels.setCloseToTray, "Close window to system tray")
 			ui.Text("Default User-Agent").Style(fieldLabelSt)
-			ui.TextInput(a.panels.setUA).Placeholder(services.SafariMacUserAgent).Style(inputSt)
+			ui.TextInput(a.panels.setUA).Placeholder(services.DefaultUserAgent()).Style(inputSt)
 			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
 			ui.TextInput(a.panels.setGlobalMods).Placeholder("dark-scrollbars").Style(inputSt)
 			ui.Row().Style(s.Gap(8)).Children(func() {
@@ -910,12 +899,14 @@ func (a *spikeApp) settingsPanel() {
 					a.panels.setUA.Set("")
 				}).Children(func() { ui.Text("Reset User-Agent to Default") })
 			})
+			ui.Text("Auto-hibernate idle Services (minutes, 0 = off)").Style(fieldLabelSt)
+			ui.TextInput(a.panels.setIdleSuspend).Placeholder("0").Style(inputSt)
 		})
 
 		ui.Column().Style(settingsCardSt).Children(func() {
 			ui.Text("Ad Blocking").Style(s.FontSize(14), s.FontWeight(s.Semibold))
 			ui.Switch(a.panels.setAdBlock, "Block ads and trackers")
-			ui.Text("Filter lists (applied on next launch)").Style(fieldLabelSt)
+			ui.Text("Filter lists (reloaded live on save)").Style(fieldLabelSt)
 			for _, src := range adblock.DefaultSources() {
 				sig := a.panels.adListEnabled[src.ID]
 				if sig == nil {
@@ -925,7 +916,7 @@ func (a *spikeApp) settingsPanel() {
 					ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
 						ui.Text(src.Name).Style(s.FontSize(13), s.FontWeight(s.Medium))
 						ui.Text(func() string {
-							for _, st := range a.adStatus.Get() {
+							for _, st := range a.adblock.status.Get() {
 								if st.ID == src.ID && st.Ready {
 									return fmt.Sprintf("%d filters kept, %d dropped", st.Kept, st.Dropped)
 								}
@@ -936,7 +927,7 @@ func (a *spikeApp) settingsPanel() {
 					ui.Switch(sig, "")
 				})
 			}
-			ui.Text("Lists refresh every 4 days. Scriptlets, procedural hiding, and redirects are not supported. List or enable changes apply after a restart.").Style(metaSt)
+			ui.Text("Lists refresh every 4 days. Scriptlets, procedural hiding, and redirects are not supported. Changes apply immediately on save.").Style(metaSt)
 		})
 
 		ui.Column().Style(settingsCardSt).Children(func() {
@@ -984,10 +975,21 @@ func (a *spikeApp) settingsPanel() {
 						disabledLists = append(disabledLists, src.ID)
 					}
 				}
+				idleRaw := strings.TrimSpace(a.panels.setIdleSuspend.Peek())
+				idleMins := 0
+				if idleRaw != "" {
+					n, err := strconv.Atoi(idleRaw)
+					if err != nil || n < 0 {
+						a.status.Set("Save failed: auto-hibernate minutes must be 0 or a positive integer")
+						return
+					}
+					idleMins = n
+				}
 				cfg := services.AppConfig{
 					UserAgent:            strings.TrimSpace(a.panels.setUA.Peek()),
 					GlobalMods:           splitCSV(a.panels.setGlobalMods.Peek()),
 					CloseToTray:          a.panels.setCloseToTray.Peek(),
+					IdleSuspendMinutes:   idleMins,
 					AdBlock:              &adBlock,
 					AdBlockDisabledLists: disabledLists,
 				}
@@ -1008,8 +1010,8 @@ func (a *spikeApp) settingsPanel() {
 					reloaded = true
 				}
 				if prevAdBlock != cfg.AdBlockEnabled() || prevDisabled != strings.Join(cfg.AdBlockDisabledLists, ",") {
-					a.applyAdBlockToPages(false)
-					a.status.Set("Saved config.json (restart Capataz to apply ad blocking change)")
+					a.reloadAdBlock(true)
+					a.status.Set("Saved config.json and reloading ad blocking")
 				} else if reloaded {
 					a.status.Set("Saved config.json and reloaded services")
 				} else {
@@ -1020,7 +1022,7 @@ func (a *spikeApp) settingsPanel() {
 	})
 }
 
-func (a *spikeApp) pathRow(label, path string) {
+func (a *capatazApp) pathRow(label, path string) {
 	ui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
 			ui.Text(label).Style(fieldLabelSt)

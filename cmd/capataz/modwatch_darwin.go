@@ -9,9 +9,9 @@ import (
 
 var modifierMonitor objc.Block
 
-func watchUIModifiers(*spikeApp) {}
+func watchUIModifiers(*capatazApp) {}
 
-func watchNativeModifier(a *spikeApp) {
+func watchNativeModifier(a *capatazApp) {
 	if modifierMonitor != 0 || a == nil {
 		return
 	}

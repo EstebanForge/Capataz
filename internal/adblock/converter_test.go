@@ -299,3 +299,20 @@ func TestValidWebKitRegex(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkConvert(b *testing.B) {
+	sample := strings.Repeat(strings.Join([]string{
+		"! comment line",
+		"||ads.example.com^$third-party,script",
+		"||tracker.example.net/pixel.gif^$image",
+		"@@||safe.example.com^$document",
+		"example.com##.ad-banner",
+		"||metrics.example.org/v1/*$xhr,domain=app.example.com|docs.example.com",
+	}, "\n")+"\n", 500)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := Convert(sample); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

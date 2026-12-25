@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/EstebanForge/Capataz/internal/fsutil"
 )
 
 // AppConfig holds general settings for the whole app.
@@ -15,6 +17,7 @@ type AppConfig struct {
 	UserAgent            string   `json:"user_agent,omitempty"`
 	GlobalMods           []string `json:"global_mods,omitempty"`
 	CloseToTray          bool     `json:"close_to_tray,omitempty"`
+	IdleSuspendMinutes   int      `json:"idle_suspend_minutes,omitempty"`
 	AdBlock              *bool    `json:"adblock,omitempty"`
 	AdBlockDisabledLists []string `json:"adblock_disabled_lists,omitempty"`
 }
@@ -69,7 +72,7 @@ func SaveAppConfigTo(path string, cfg AppConfig) error {
 		return err
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(path, data)
+	return fsutil.WriteFileAtomic(path, data, 0o600)
 }
 
 // AdBlockEnabled reports whether ad blocking is on. It defaults to true when
@@ -81,12 +84,12 @@ func (c AppConfig) AdBlockEnabled() bool {
 	return true
 }
 
-// EffectiveUserAgent returns the app default user agent, or the Safari default.
+// EffectiveUserAgent returns the app default user agent, or the platform default.
 func (c AppConfig) EffectiveUserAgent() string {
 	if c.UserAgent != "" {
 		return c.UserAgent
 	}
-	return SafariMacUserAgent
+	return DefaultUserAgent()
 }
 
 type fileConfig struct {
@@ -262,38 +265,5 @@ func SaveTo(path string, specs []Spec) error {
 		return err
 	}
 	data = append(data, '\n')
-	return writeFileAtomic(path, data)
-}
-
-func writeFileAtomic(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return fsutil.WriteFileAtomic(path, data, 0o600)
 }

@@ -9,15 +9,15 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"github.com/EstebanForge/Capataz/internal/netguard"
 )
 
 const (
@@ -395,36 +395,7 @@ func (b *Bridge) httpClient(r *Mod) *http.Client {
 }
 
 func defaultHTTPClient() *http.Client {
-	d := &net.Dialer{
-		Timeout:   10 * time.Second,
-		KeepAlive: 30 * time.Second,
-		Control:   blockNonPublicIP,
-	}
-	return &http.Client{
-		Timeout:   httpTimeout,
-		Transport: &http.Transport{DialContext: d.DialContext},
-	}
-}
-
-func blockNonPublicIP(network, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return fmt.Errorf("mods: invalid address %q", address)
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsMulticast() {
-		return fmt.Errorf("mods: address %q is not allowed", ip)
-	}
-	if v4 := ip.To4(); v4 != nil {
-		if v4[0] == 0 || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) {
-			return fmt.Errorf("mods: address %q is not allowed", ip)
-		}
-	}
-	return nil
+	return netguard.NewPublicHTTPClient(httpTimeout)
 }
 
 func (b *Bridge) expandSecrets(r *Mod, tmpl string) (string, error) {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -97,7 +98,7 @@ func (s Spec) ValidateOptions() error {
 }
 
 // EffectiveUserAgent returns the spec's user agent, then the app default,
-// then the Safari default.
+// then the platform default.
 func (s Spec) EffectiveUserAgent(appDefault string) string {
 	if s.UserAgent != "" {
 		return s.UserAgent
@@ -105,11 +106,27 @@ func (s Spec) EffectiveUserAgent(appDefault string) string {
 	if appDefault != "" {
 		return appDefault
 	}
-	return SafariMacUserAgent
+	return DefaultUserAgent()
 }
 
 // SafariMacUserAgent is the Safari 27.3 user agent reported on macOS.
 const SafariMacUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
+
+// LinuxWebKitUserAgent is the WebKitGTK-compatible user agent reported on Linux.
+const LinuxWebKitUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
+
+// DefaultUserAgent returns the platform-appropriate default user agent.
+func DefaultUserAgent() string {
+	return DefaultUserAgentForOS(runtime.GOOS)
+}
+
+// DefaultUserAgentForOS returns the default user agent for the given GOOS.
+func DefaultUserAgentForOS(goos string) string {
+	if goos == "linux" {
+		return LinuxWebKitUserAgent
+	}
+	return SafariMacUserAgent
+}
 
 // Default returns the starter Services used when services.json is absent.
 // It keeps the original built-ins so upgrades do not lose rail entries.

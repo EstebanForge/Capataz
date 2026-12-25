@@ -210,3 +210,40 @@ func TestManagerOfflineDoesNotResetTTL(t *testing.T) {
 		t.Fatalf("offline run changed meta:\nbefore=%s\nafter=%s", before, after)
 	}
 }
+
+func TestManagerPrepareConcurrentOrderAndSaveChunk(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("||" + r.URL.Path[1:] + ".example.com^\n"))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	m := &Manager{
+		Dir:    dir,
+		Client: srv.Client(),
+		Sources: []Source{
+			{ID: "first", Name: "First", URL: srv.URL + "/first"},
+			{ID: "second", Name: "Second", URL: srv.URL + "/second"},
+			{ID: "third", Name: "Third", URL: srv.URL + "/third"},
+		},
+	}
+	lists, err := m.Prepare(context.Background())
+	if err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if len(lists) != 3 || lists[0].ID != "first" || lists[1].ID != "second" || lists[2].ID != "third" {
+		t.Fatalf("unexpected list order: %+v", lists)
+	}
+
+	pruned := []byte(`[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]`)
+	if err := m.SaveChunk("first", 0, pruned); err != nil {
+		t.Fatalf("SaveChunk: %v", err)
+	}
+	reloaded, err := m.Prepare(context.Background())
+	if err != nil {
+		t.Fatalf("second Prepare: %v", err)
+	}
+	if reloaded[0].Rules[0] != string(pruned) {
+		t.Fatalf("reloaded chunk = %q, want %q", reloaded[0].Rules[0], pruned)
+	}
+}

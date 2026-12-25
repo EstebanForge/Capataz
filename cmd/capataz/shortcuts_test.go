@@ -16,16 +16,16 @@ func TestVisibleServiceAtSkipsDisabled(t *testing.T) {
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
 
-	if got := visibleServiceAt(app.railEntries.Peek(), 0); got != nil {
+	if got := visibleServiceAt(app.registry.railEntries.Peek(), 0); got != nil {
 		t.Fatalf("slot 0 = %v, want nil", got.spec.ID)
 	}
-	if got := visibleServiceAt(app.railEntries.Peek(), 1); got == nil || got.spec.ID != "gmail" {
+	if got := visibleServiceAt(app.registry.railEntries.Peek(), 1); got == nil || got.spec.ID != "gmail" {
 		t.Fatalf("slot 1 = %v, want gmail", got)
 	}
-	if got := visibleServiceAt(app.railEntries.Peek(), 2); got == nil || got.spec.ID != "jira" {
+	if got := visibleServiceAt(app.registry.railEntries.Peek(), 2); got == nil || got.spec.ID != "jira" {
 		t.Fatalf("slot 2 = %v, want jira (skipping disabled whatsapp)", got)
 	}
-	if got := visibleServiceAt(app.railEntries.Peek(), 3); got != nil {
+	if got := visibleServiceAt(app.registry.railEntries.Peek(), 3); got != nil {
 		t.Fatalf("slot 3 = %v, want nil", got.spec.ID)
 	}
 }
@@ -38,7 +38,7 @@ func TestFilterSwitcherItemsRankingAndDisabled(t *testing.T) {
 		services.Spec{ID: "discord", Name: "Discord", URL: "https://discord.com/app", Disabled: true},
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
-	entries := app.railEntries.Peek()
+	entries := app.registry.railEntries.Peek()
 
 	all := filterSwitcherItems(entries, "")
 	if len(all) != 4 {
@@ -79,7 +79,7 @@ func TestShortcutsSwitchAndEscape(t *testing.T) {
 
 	tt.Key(ui.Cmd, ui.Key2)
 	tt.Advance(50 * time.Millisecond)
-	if got := app.activeID.Peek(); got != "slack" {
+	if got := app.registry.activeID.Peek(); got != "slack" {
 		t.Fatalf("Cmd+2 activeID = %q, want slack", got)
 	}
 
@@ -122,7 +122,7 @@ func TestQuickSwitcherOpenFilterAndSelect(t *testing.T) {
 	if app.switcher.open.Peek() {
 		t.Fatal("quick switcher remained open after confirm")
 	}
-	if got := app.activeID.Peek(); got != "jira" {
+	if got := app.registry.activeID.Peek(); got != "jira" {
 		t.Fatalf("activeID = %q, want jira", got)
 	}
 }
@@ -134,8 +134,20 @@ func TestFilterSwitcherItemsTenthSlot(t *testing.T) {
 		specs = append(specs, services.Spec{ID: id, Name: id, URL: "https://" + id + ".example.com/"})
 	}
 	app := newTestApp(t, specs...)
-	items := filterSwitcherItems(app.railEntries.Peek(), "")
+	items := filterSwitcherItems(app.registry.railEntries.Peek(), "")
 	if len(items) != 10 || items[9].Slot != 10 {
 		t.Fatalf("tenth item = %+v, want slot 10", items[9])
+	}
+}
+
+func BenchmarkFilterSwitcherItems(b *testing.B) {
+	catalog := services.Catalog()
+	entries := make([]*serviceEntry, 0, len(catalog))
+	for _, spec := range catalog {
+		entries = append(entries, &serviceEntry{spec: spec})
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = filterSwitcherItems(entries, "gm")
 	}
 }

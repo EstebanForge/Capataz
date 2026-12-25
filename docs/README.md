@@ -1,6 +1,8 @@
-# Capataz docs
+# Capataz
 
-Capataz is a desktop container for web services (Gmail, WhatsApp, Slack, Asana, Harvest) built with MyGo.
+Capataz is a desktop container for work and productivity web services (Gmail, WhatsApp, Slack, Asana, Harvest).
+
+<img alt="SCR-20261225-qfpj" src="https://github.com/user-attachments/assets/665b92ce-4da3-43fd-aa2c-cde2212f0b26" />
 
 ## Layout
 
@@ -10,9 +12,3 @@ Capataz is a desktop container for web services (Gmail, WhatsApp, Slack, Asana, 
 - [configuration.md](configuration.md): per-service `services.json` options.
 - [mods.md](mods.md): per-service mods (scripts, CSS, and the isolated `capataz` Go bridge).
 - [GLOSSARY.md](../GLOSSARY.md): canonical Capataz terms and terms to avoid.
-
-## Conventions
-
-- One paragraph per line. Do not wrap prose.
-- Record decisions as ADRs when they close a choice. Record open work as a plan.
-- Link sources and upstream docs instead of copying them.

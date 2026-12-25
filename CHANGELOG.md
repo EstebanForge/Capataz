@@ -1,6 +1,6 @@
 # Changelog
 
-## 20261224.4
+## 20261225.1
 
 - Ported from O'car Campos (@OcarCampos)'s `feat/hardening-perf-lifecycle-linux` branch:
   - shared `netguard` public-IP dial guard and `fsutil` atomic writes; icon fetch now uses the public-only client.

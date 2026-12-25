@@ -1,5 +1,16 @@
 # Changelog
 
+## 20261225.3
+
+- Ported from O'car Campos (@OcarCampos)'s `fix/linux-tray-links-shutdown` branch:
+  - in-app navigation policy for auth/SSO hosts, popups, external links, and ignored navigations, wired to `window.open` and `OnWillNavigate`.
+  - hidden WebView resize sync with stale-resize nudge, destroy guards, and zoom-drift protection.
+  - tray and adblock teardown on quit, status bar `PID n/a` cleanup, and Safari macOS default user agent on Linux.
+- Hardened the port after review: HTTP own-origin links, multi-step SSO auth chains, popup session/UA/policy/ownership, strict permission origins, external-open dedupe, and quit load guards.
+- Replaced periodic resource polling with event-driven idle deadlines and on-demand RSS; added memory-pressure handling and background memory targets.
+- Added asynchronous Linux tray-host detection with fail-closed close-to-tray behavior, settings warning, and hidden-window recovery when the tray host disappears.
+- Documented Linux popup/opener limits and custom SSO `in_app_hosts` requirements.
+
 ## 20261225.2
 
 - Deepened the Service runtime module: lifecycle, view ownership, pending loads, suspend/resume, activity, page wiring, preload assembly, Mod bridge registration, and active navigation now sit behind `serviceRuntime` with webview, adblock, Mod bridge, Mod loader, and global preload seams; merged the registry into the runtime and made signals read-only.

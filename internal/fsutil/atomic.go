@@ -7,8 +7,14 @@ import (
 )
 
 func WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
+	return WriteFileAtomicDir(path, data, perm, 0o700)
+}
+
+// WriteFileAtomicDir is WriteFileAtomic with an explicit directory mode for
+// new parent directories.
+func WriteFileAtomicDir(path string, data []byte, perm, dirPerm fs.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")
@@ -25,6 +31,10 @@ func WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
 		return err
 	}
 	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		cleanup()
 		return err
 	}

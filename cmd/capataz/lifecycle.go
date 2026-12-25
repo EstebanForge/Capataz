@@ -75,6 +75,8 @@ func transitionServiceState(cur serviceLifecycleState, ev serviceLifecycleEvent)
 		}
 	case serviceWaitingAdBlock:
 		switch ev {
+		case eventAdBlockWaitStarted:
+			return serviceWaitingAdBlock, nil
 		case eventWebViewCreated:
 			return serviceActive, nil
 		case eventServiceUnloaded:
@@ -100,6 +102,8 @@ func transitionServiceState(cur serviceLifecycleState, ev serviceLifecycleEvent)
 		}
 	case serviceCrashed:
 		switch ev {
+		case eventAdBlockWaitStarted:
+			return serviceWaitingAdBlock, nil
 		case eventWebViewCreated:
 			return serviceActive, nil
 		case eventServiceUnloaded:

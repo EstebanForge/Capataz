@@ -7,12 +7,16 @@
   - concurrent adblock list preparation, chunk pruning persisted back to cache, and live adblock reload on settings save.
   - shadowed icon cache, service lifecycle FSM with renderer-crash recovery, RSS display, and optional idle auto-hibernate.
   - `capatazApp` registry split, quick-switcher signal refactor, Linux default user agent, and `just install-linux` desktop install script.
-- Fixed adblock reload channel races and concurrent channel close.
-- Idle suspend now refreshes the previous service's activity when switching away.
-- Cleaned lifecycle state on unload with no view, and replaced unlocked `view` reads with registry accessors.
-- Shadowed icon cache invalidates when the raw icon changes; empty pruned chunks are persisted.
-- Documented `idle_suspend_minutes`, `global_mods`, `close_to_tray`, and the public-IP icon fetch rule.
-- Linux install script resizes the icon to 256px and quotes the Exec path.
+- Fixed adblock reload channel races, timeout publishing of partial/cached lists, generation checks for timeout/no-lists/status/SaveChunk, and concurrent channel close.
+- Idle suspend now refreshes the previous service's activity when switching away, ignores stale callbacks, skips the visible service, and avoids duplicate in-flight suspends.
+- Cleaned lifecycle state on unload, missing options, and webview creation failure; allowed adblock wait self-loop and crashed recovery.
+- Replaced unlocked `view` reads with registry accessors; toggle suspend no longer sends an illegal resume transition.
+- Shadowed icon cache invalidates when the raw icon changes and requires the raw icon to exist; empty pruned chunks are not re-saved.
+- Hardened netguard with shared transport, idle timeout, and additional special IPv4/IPv6 ranges; atomic writes sync before rename; cache dirs keep 0755.
+- Settings save no longer reloads services twice when global mods or UA change with adblock.
+- Capped auto-hibernate at 10080 minutes with schema maximum; documented suspended-service notification behavior.
+- Documented `idle_suspend_minutes`, `global_mods`, `close_to_tray`, public-IP and proxy icon fetch rules.
+- Linux install script resizes the icon to 256px, honors XDG_BIN_HOME, refreshes icon cache, and quotes the Exec path.
 
 ## 20261224.3
 

@@ -979,8 +979,8 @@ func (a *capatazApp) settingsPanel() {
 				idleMins := 0
 				if idleRaw != "" {
 					n, err := strconv.Atoi(idleRaw)
-					if err != nil || n < 0 {
-						a.status.Set("Save failed: auto-hibernate minutes must be 0 or a positive integer")
+					if err != nil || n < 0 || n > services.MaxIdleSuspendMinutes {
+						a.status.Set("Save failed: auto-hibernate minutes must be 0..10080")
 						return
 					}
 					idleMins = n
@@ -1004,16 +1004,18 @@ func (a *capatazApp) settingsPanel() {
 				a.appCfg = cfg
 				a.panels.adBlockGlobal = cfg.AdBlockEnabled()
 				a.userAgent = cfg.EffectiveUserAgent()
-				reloaded := false
-				if prevGlobal != strings.Join(cfg.GlobalMods, ",") || prevUA != cfg.EffectiveUserAgent() {
+				reloaded := prevGlobal != strings.Join(cfg.GlobalMods, ",") || prevUA != cfg.EffectiveUserAgent()
+				adblockChanged := prevAdBlock != cfg.AdBlockEnabled() || prevDisabled != strings.Join(cfg.AdBlockDisabledLists, ",")
+				if reloaded && adblockChanged {
+					a.reloadAdBlock(false)
 					a.reloadLoadedServices()
-					reloaded = true
-				}
-				if prevAdBlock != cfg.AdBlockEnabled() || prevDisabled != strings.Join(cfg.AdBlockDisabledLists, ",") {
+					a.status.Set("Saved config.json and reloading services and ad blocking")
+				} else if reloaded {
+					a.reloadLoadedServices()
+					a.status.Set("Saved config.json and reloaded services")
+				} else if adblockChanged {
 					a.reloadAdBlock(true)
 					a.status.Set("Saved config.json and reloading ad blocking")
-				} else if reloaded {
-					a.status.Set("Saved config.json and reloaded services")
 				} else {
 					a.status.Set("Saved config.json")
 				}

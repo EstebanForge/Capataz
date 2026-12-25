@@ -31,19 +31,21 @@ func TestServiceLifecycleTransitionMatrix(t *testing.T) {
 		e serviceLifecycleEvent
 	}
 	legal := map[key]serviceLifecycleState{
-		{serviceUnloaded, eventAdBlockWaitStarted}:    serviceWaitingAdBlock,
-		{serviceUnloaded, eventWebViewCreated}:        serviceActive,
-		{serviceUnloaded, eventServiceUnloaded}:       serviceUnloaded,
-		{serviceWaitingAdBlock, eventWebViewCreated}:  serviceActive,
-		{serviceWaitingAdBlock, eventServiceUnloaded}: serviceUnloaded,
-		{serviceActive, eventServiceSuspended}:        serviceSuspended,
-		{serviceActive, eventRendererExited}:          serviceCrashed,
-		{serviceActive, eventServiceUnloaded}:         serviceUnloaded,
-		{serviceSuspended, eventServiceResumed}:       serviceActive,
-		{serviceSuspended, eventRendererExited}:       serviceCrashed,
-		{serviceSuspended, eventServiceUnloaded}:      serviceUnloaded,
-		{serviceCrashed, eventWebViewCreated}:         serviceActive,
-		{serviceCrashed, eventServiceUnloaded}:        serviceUnloaded,
+		{serviceUnloaded, eventAdBlockWaitStarted}:       serviceWaitingAdBlock,
+		{serviceUnloaded, eventWebViewCreated}:           serviceActive,
+		{serviceUnloaded, eventServiceUnloaded}:          serviceUnloaded,
+		{serviceWaitingAdBlock, eventAdBlockWaitStarted}: serviceWaitingAdBlock,
+		{serviceWaitingAdBlock, eventWebViewCreated}:     serviceActive,
+		{serviceWaitingAdBlock, eventServiceUnloaded}:    serviceUnloaded,
+		{serviceActive, eventServiceSuspended}:           serviceSuspended,
+		{serviceActive, eventRendererExited}:             serviceCrashed,
+		{serviceActive, eventServiceUnloaded}:            serviceUnloaded,
+		{serviceSuspended, eventServiceResumed}:          serviceActive,
+		{serviceSuspended, eventRendererExited}:          serviceCrashed,
+		{serviceSuspended, eventServiceUnloaded}:         serviceUnloaded,
+		{serviceCrashed, eventAdBlockWaitStarted}:        serviceWaitingAdBlock,
+		{serviceCrashed, eventWebViewCreated}:            serviceActive,
+		{serviceCrashed, eventServiceUnloaded}:           serviceUnloaded,
 	}
 
 	for _, st := range allStates {
@@ -124,5 +126,22 @@ func TestIdleSuspendCandidates(t *testing.T) {
 			ids[i] = e.spec.ID
 		}
 		t.Fatalf("idleSuspendCandidates(30) = %v, want [idle-exact idle-over]", ids)
+	}
+}
+
+func TestSelectServiceTouchesPreviousActivity(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "alpha", Name: "Alpha", URL: "https://alpha.example.com/"},
+		services.Spec{ID: "beta", Name: "Beta", URL: "https://beta.example.com/"},
+	)
+	old := time.Now().Add(-2 * time.Hour)
+	alpha := app.registry.ByID("alpha")
+	app.touchServiceActivity(alpha, old)
+	app.selectService(app.registry.ByID("beta"))
+	app.registry.mu.Lock()
+	got := alpha.lastActiveAt
+	app.registry.mu.Unlock()
+	if !got.After(old) {
+		t.Fatalf("previous service activity was not refreshed: %v", got)
 	}
 }

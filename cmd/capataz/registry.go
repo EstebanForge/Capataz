@@ -141,6 +141,25 @@ func (r *serviceRegistry) HasView(e *serviceEntry) bool {
 	return e != nil && e.view != nil
 }
 
+func (r *serviceRegistry) BeginSuspend(e *serviceEntry) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e == nil || e.suspendPending {
+		return false
+	}
+	e.suspendPending = true
+	return true
+}
+
+func (r *serviceRegistry) EndSuspend(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	r.mu.Lock()
+	e.suspendPending = false
+	r.mu.Unlock()
+}
+
 func (r *serviceRegistry) View(e *serviceEntry) *mygo.WebView {
 	r.mu.Lock()
 	defer r.mu.Unlock()

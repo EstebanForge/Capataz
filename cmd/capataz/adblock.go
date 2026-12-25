@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,8 +49,12 @@ func (c *adblockController) ReadyChan() chan struct{} {
 	return c.ready
 }
 
-func (c *adblockController) MarkTimedOut() {
-	c.timedOut.Store(true)
+func (c *adblockController) MarkTimedOut(ready chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ready == ready {
+		c.timedOut.Store(true)
+	}
 }
 
 func (c *adblockController) Pending(e *serviceEntry, globalEnabled bool) bool {
@@ -148,12 +153,20 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 		}
 		if len(sources) == 0 {
 			c.mu.Lock()
-			if c.gen == gen {
-				c.rules = nil
+			if c.gen != gen {
+				c.mu.Unlock()
+				return
 			}
+			c.rules = nil
 			c.mu.Unlock()
 			log.Printf("adblock event=no_lists")
 			mygo.RunOnMain(func() {
+				c.mu.Lock()
+				current := c.gen == gen
+				c.mu.Unlock()
+				if !current {
+					return
+				}
 				c.status.Set(nil)
 				if applyExisting {
 					a.applyAdBlockToPages(true)
@@ -166,7 +179,13 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 		if err != nil {
 			log.Printf("adblock event=prepare_error err=%v", err)
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		c.mu.Lock()
+		superseded := c.gen != gen
+		c.mu.Unlock()
+		if superseded {
 			return
 		}
 		byID := make(map[string]adblock.CompiledList, len(lists))
@@ -196,6 +215,12 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 					if keptRaw == nil {
 						keptRaw = []json.RawMessage{}
 					}
+					c.mu.Lock()
+					current := c.gen == gen
+					c.mu.Unlock()
+					if !current {
+						return
+					}
 					if cleaned, err := json.Marshal(keptRaw); err == nil {
 						if err := mgr.SaveChunk(list.ID, i, cleaned); err != nil {
 							log.Printf("adblock id=%s event=cache_prune_error err=%v", id, err)
@@ -213,6 +238,12 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 		c.mu.Unlock()
 		log.Printf("adblock event=ready lists=%d chunks=%d", len(lists), len(compiled))
 		mygo.RunOnMain(func() {
+			c.mu.Lock()
+			current := c.gen == gen
+			c.mu.Unlock()
+			if !current {
+				return
+			}
 			c.status.Set(statuses)
 			a.applyAdBlockToPages(true)
 		})
@@ -224,12 +255,22 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 // When pruned is true, keptRaw holds the surviving rules so callers can persist
 // the cleaned chunk back to disk and avoid bisecting on future launches.
 func compileChunk(id, data string) (compiled []*mygo.ContentRules, keptRaw []json.RawMessage, pruned bool) {
+	if strings.TrimSpace(data) == "[]" {
+		return nil, nil, false
+	}
 	rules, err := mygo.CompileContentRules(id, data)
 	if err == nil {
 		return []*mygo.ContentRules{rules}, nil, false
 	}
 	var raw []json.RawMessage
-	if jerr := json.Unmarshal([]byte(data), &raw); jerr != nil || len(raw) <= 1 {
+	if jerr := json.Unmarshal([]byte(data), &raw); jerr != nil {
+		log.Printf("adblock id=%s event=compile_error dropped_rules=1 err=%v", id, err)
+		return nil, nil, true
+	}
+	if len(raw) == 0 {
+		return nil, nil, false
+	}
+	if len(raw) == 1 {
 		log.Printf("adblock id=%s event=compile_error dropped_rules=1 err=%v", id, err)
 		return nil, nil, true
 	}
@@ -266,7 +307,7 @@ func (a *capatazApp) applyAdBlockToPages(reload bool) {
 		rules := a.adblock.ContentRulesFor(e, a.appCfg.AdBlockEnabled())
 		mygo.RunOnMain(func() {
 			page.SetContentRules(rules...)
-			if reload && len(rules) > 0 {
+			if reload && !page.IsSuspended() {
 				page.Reload()
 			}
 		})

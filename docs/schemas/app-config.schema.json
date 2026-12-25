@@ -31,7 +31,8 @@
     "idle_suspend_minutes": {
       "type": "integer",
       "minimum": 0,
-      "description": "Minutes of background inactivity before a non-audible Service is automatically suspended. 0 disables auto-hibernation.",
+      "maximum": 10080,
+      "description": "Minutes of background inactivity before a non-audible Service is automatically suspended. 0 disables auto-hibernation. Maximum 10080 (7 days).",
       "default": 0
     }
   }

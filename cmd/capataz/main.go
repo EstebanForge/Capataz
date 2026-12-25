@@ -22,21 +22,22 @@ import (
 )
 
 type serviceEntry struct {
-	spec         services.Spec
-	session      *mygo.Session
-	view         *mygo.WebView
-	icon         *ui.Signal[ui.ImageSource]
-	title        *ui.Signal[string]
-	url          *ui.Signal[string]
-	unread       *ui.Signal[int]
-	suspended    *ui.Signal[bool]
-	crashed      *ui.Signal[bool]
-	muted        *ui.Signal[bool]
-	audible      *ui.Signal[bool]
-	pid          *ui.Signal[int]
-	rssKB        *ui.Signal[int64]
-	lastActiveAt time.Time
-	lifecycle    serviceLifecycle
+	spec           services.Spec
+	session        *mygo.Session
+	view           *mygo.WebView
+	icon           *ui.Signal[ui.ImageSource]
+	title          *ui.Signal[string]
+	url            *ui.Signal[string]
+	unread         *ui.Signal[int]
+	suspended      *ui.Signal[bool]
+	crashed        *ui.Signal[bool]
+	muted          *ui.Signal[bool]
+	audible        *ui.Signal[bool]
+	pid            *ui.Signal[int]
+	rssKB          *ui.Signal[int64]
+	lastActiveAt   time.Time
+	suspendPending bool
+	lifecycle      serviceLifecycle
 }
 
 func (e *serviceEntry) applyLifecycle(ev serviceLifecycleEvent) {
@@ -113,7 +114,7 @@ func (a *capatazApp) ensureLoaded(e *serviceEntry) {
 			select {
 			case <-readyCh:
 			case <-time.After(10 * time.Second):
-				a.adblock.MarkTimedOut()
+				a.adblock.MarkTimedOut(readyCh)
 			}
 			mygo.RunOnMain(func() {
 				a.registry.EndLoading(e.spec.ID)
@@ -128,6 +129,7 @@ func (a *capatazApp) ensureLoaded(e *serviceEntry) {
 		msg := fmt.Sprintf("%s needs service options in services.json", e.spec.Name)
 		log.Printf("service=%s event=missing_options", e.spec.ID)
 		a.status.Set(msg)
+		e.applyLifecycle(eventServiceUnloaded)
 		return
 	}
 
@@ -173,6 +175,7 @@ func (a *capatazApp) ensureLoaded(e *serviceEntry) {
 		msg := fmt.Sprintf("Failed to load %s: %v", e.spec.Name, err)
 		log.Print(msg)
 		a.status.Set(msg)
+		e.applyLifecycle(eventServiceUnloaded)
 		return
 	}
 
@@ -327,7 +330,9 @@ func (a *capatazApp) toggleSuspend() {
 	page := view.Page()
 	if page.IsSuspended() || e.lifecycle.State() == serviceSuspended {
 		page.Resume()
-		e.applyLifecycle(eventServiceResumed)
+		if e.lifecycle.State() == serviceSuspended {
+			e.applyLifecycle(eventServiceResumed)
+		}
 		a.status.Set("Resumed " + e.spec.Name)
 		log.Printf("service=%s event=resumed", e.spec.ID)
 		return
@@ -369,6 +374,9 @@ func (a *capatazApp) idleSuspendCandidates(now time.Time, idleMinutes int) []*se
 	if idleMinutes <= 0 {
 		return nil
 	}
+	if idleMinutes > services.MaxIdleSuspendMinutes {
+		idleMinutes = services.MaxIdleSuspendMinutes
+	}
 	threshold := time.Duration(idleMinutes) * time.Minute
 	activeID := a.registry.activeID.Peek()
 	entries := a.registry.Snapshot()
@@ -402,12 +410,20 @@ func (a *capatazApp) pollResourcesAndIdle(now time.Time) {
 	for _, e := range a.idleSuspendCandidates(now, a.appCfg.IdleSuspendMinutes) {
 		entry := e
 		view := a.registry.View(entry)
-		if view == nil {
+		if view == nil || !a.registry.BeginSuspend(entry) {
 			continue
 		}
 		view.Page().Suspend(func(err error) {
+			defer a.registry.EndSuspend(entry)
 			if err != nil {
 				log.Printf("service=%s event=idle_suspend_failed err=%v", entry.spec.ID, err)
+				return
+			}
+			if a.registry.View(entry) != view {
+				return
+			}
+			if a.registry.activeID.Peek() == entry.spec.ID {
+				view.Page().Resume()
 				return
 			}
 			entry.applyLifecycle(eventServiceSuspended)

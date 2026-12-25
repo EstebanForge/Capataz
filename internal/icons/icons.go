@@ -83,7 +83,7 @@ func FetchShadowed(ctx context.Context, id, pageURL string) ([]byte, error) {
 		if rawPath, rawErr := CachePath(id); rawErr == nil {
 			shadowInfo, shadowErr := os.Stat(shadowPath)
 			rawInfo, rawInfoErr := os.Stat(rawPath)
-			if shadowErr == nil && shadowInfo.Size() > 0 && (rawInfoErr != nil || !rawInfo.ModTime().After(shadowInfo.ModTime())) {
+			if shadowErr == nil && rawInfoErr == nil && shadowInfo.Size() > 0 && !rawInfo.ModTime().After(shadowInfo.ModTime()) {
 				if data, readErr := os.ReadFile(shadowPath); readErr == nil && len(data) > 0 {
 					return data, nil
 				}
@@ -99,7 +99,7 @@ func FetchShadowed(ctx context.Context, id, pageURL string) ([]byte, error) {
 		return raw, nil
 	}
 	if path, pathErr := ShadowedCachePath(id); pathErr == nil {
-		_ = fsutil.WriteFileAtomic(path, shadowed, 0o644)
+		_ = fsutil.WriteFileAtomicDir(path, shadowed, 0o644, 0o755)
 	}
 	return shadowed, nil
 }
@@ -156,7 +156,7 @@ func save(id string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := fsutil.WriteFileAtomic(path, data, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomicDir(path, data, 0o644, 0o755); err != nil {
 		return err
 	}
 	if shadowPath, err := ShadowedCachePath(id); err == nil {

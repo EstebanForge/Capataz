@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/EstebanForge/Capataz/internal/netguard"
 )
@@ -154,15 +155,37 @@ func TestFetchShadowedUsesDiskCache(t *testing.T) {
 	if _, err := os.Stat(shadowPath); err != nil {
 		t.Fatalf("expected shadowed cache file at %s: %v", shadowPath, err)
 	}
-	// Remove raw cache to prove the second call serves directly from shadowed disk cache.
-	if rawPath, err := CachePath("cached-svc"); err == nil {
-		_ = os.Remove(rawPath)
+	// Replace the shadowed cache with sentinel bytes; the raw cache still
+	// exists and is older, so FetchShadowed must serve the cached shadow.
+	sentinel := []byte("shadow-cache-sentinel")
+	if err := os.WriteFile(shadowPath, sentinel, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	second, err := FetchShadowed(context.Background(), "cached-svc", "https://example.com/")
 	if err != nil {
 		t.Fatalf("second FetchShadowed: %v", err)
 	}
-	if !bytes.Equal(first, second) {
-		t.Fatal("second FetchShadowed did not return cached shadowed bytes")
+	if !bytes.Equal(second, sentinel) {
+		t.Fatal("second FetchShadowed did not serve cached shadowed bytes")
+	}
+
+	// A newer raw icon invalidates the shadow cache.
+	rawPath, err := CachePath("cached-svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rawPath, raw.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	newer := time.Now().Add(time.Second)
+	if err := os.Chtimes(rawPath, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	refreshed, err := FetchShadowed(context.Background(), "cached-svc", "https://example.com/")
+	if err != nil {
+		t.Fatalf("refreshed FetchShadowed: %v", err)
+	}
+	if bytes.Equal(refreshed, sentinel) || !bytes.Equal(refreshed, first) {
+		t.Fatal("newer raw icon did not invalidate the shadow cache")
 	}
 }

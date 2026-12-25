@@ -468,24 +468,6 @@ func (a *capatazApp) saveSelectedService() {
 	a.catalog.Apply(eff, a.applyAdblockChange)
 }
 
-func needsReloadOnSave(old, cur services.Spec) bool {
-	return old.URL != cur.URL ||
-		old.ResolvedURL() != cur.ResolvedURL() ||
-		old.UserAgent != cur.UserAgent ||
-		old.ModDisabled != cur.ModDisabled
-}
-
-// revokeTokenOnSave reports whether saving cur in place of old must drop
-// the service's capability token. The resolved URL must be compared as
-// well as the template: an option value can move the page to another
-// origin while the URL template stays byte-identical.
-func revokeTokenOnSave(old, cur services.Spec) bool {
-	return old.URL != cur.URL ||
-		old.ResolvedURL() != cur.ResolvedURL() ||
-		(cur.Disabled && !old.Disabled) ||
-		(cur.ModDisabled && !old.ModDisabled)
-}
-
 func (a *capatazApp) confirmAddService() {
 	presetID := a.panels.addPreset.Peek()
 	name := strings.TrimSpace(a.panels.addName.Peek())

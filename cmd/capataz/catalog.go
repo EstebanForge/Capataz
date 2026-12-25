@@ -32,6 +32,24 @@ func newServiceCatalog(runtime *serviceRuntime) *serviceCatalog {
 	return &serviceCatalog{runtime: runtime, save: services.Save}
 }
 
+func needsReloadOnSave(old, cur services.Spec) bool {
+	return old.URL != cur.URL ||
+		old.ResolvedURL() != cur.ResolvedURL() ||
+		old.UserAgent != cur.UserAgent ||
+		old.ModDisabled != cur.ModDisabled
+}
+
+// revokeTokenOnSave reports whether saving cur in place of old must drop
+// the service's capability token. The resolved URL must be compared as
+// well as the template: an option value can move the page to another
+// origin while the URL template stays byte-identical.
+func revokeTokenOnSave(old, cur services.Spec) bool {
+	return old.URL != cur.URL ||
+		old.ResolvedURL() != cur.ResolvedURL() ||
+		(cur.Disabled && !old.Disabled) ||
+		(cur.ModDisabled && !old.ModDisabled)
+}
+
 func (c *serviceCatalog) specs(list []*serviceEntry) []services.Spec {
 	specs := make([]services.Spec, 0, len(list))
 	for _, e := range list {

@@ -437,7 +437,7 @@ func (a *capatazApp) saveAllSpecs(msg string) {
 		log.Printf("services save: %v", err)
 		return
 	}
-	a.registry.ReplaceAll(list)
+	a.runtime.ReplaceAll(list)
 	a.refreshMenuLabels()
 	a.status.Set(msg)
 }
@@ -496,12 +496,12 @@ func (a *capatazApp) saveSelectedService() {
 	if a.bridge != nil && revokeTokenOnSave(oldSpec, e.spec) {
 		a.bridge.UnregisterToken(e.spec.ID)
 	}
-	if e.spec.Disabled && a.registry.activeID.Peek() == e.spec.ID {
-		a.registry.activeID.Set(firstEnabledID(a.panels.svcList.Peek()))
+	if e.spec.Disabled && a.runtime.ActiveID().Peek() == e.spec.ID {
+		a.runtime.SetActiveID(firstEnabledID(a.panels.svcList.Peek()))
 	}
-	if a.registry.HasView(e) && (e.spec.Disabled || needsReloadOnSave(oldSpec, e.spec)) {
+	if a.runtime.HasView(e) && (e.spec.Disabled || needsReloadOnSave(oldSpec, e.spec)) {
 		a.unloadService(e)
-		if !e.spec.Disabled && a.registry.activeID.Peek() == e.spec.ID {
+		if !e.spec.Disabled && a.runtime.ActiveID().Peek() == e.spec.ID {
 			a.ensureLoaded(e)
 		}
 	}
@@ -551,7 +551,7 @@ func (a *capatazApp) confirmAddService() {
 		base = presetID
 	}
 	spec := services.Spec{
-		ID:         a.registry.AllocID(base),
+		ID:         a.runtime.AllocID(base),
 		Name:       name,
 		URL:        rawURL,
 		InAppHosts: splitCSV(a.panels.addHosts.Peek()),
@@ -571,7 +571,7 @@ func (a *capatazApp) confirmAddService() {
 		a.status.Set("Add failed: " + err.Error())
 		return
 	}
-	entry := a.registry.Add(spec)
+	entry := a.runtime.Add(spec)
 	next := append(append([]*serviceEntry(nil), a.panels.svcList.Peek()...), entry)
 	a.panels.svcList.Set(next)
 	a.panels.loadEntry(entry)
@@ -596,7 +596,7 @@ func (a *capatazApp) confirmRemoveService() {
 		}
 		next = append(next, e)
 	}
-	a.registry.Delete(id)
+	a.runtime.Delete(id)
 	if removed != nil {
 		a.unloadService(removed)
 	}
@@ -619,8 +619,8 @@ func (a *capatazApp) confirmRemoveService() {
 	} else {
 		a.panels.selectedID.Set("")
 	}
-	if a.registry.activeID.Peek() == id {
-		a.registry.activeID.Set(firstEnabledID(next))
+	if a.runtime.ActiveID().Peek() == id {
+		a.runtime.SetActiveID(firstEnabledID(next))
 	}
 	msg := "Removed " + id + " from services.json"
 	if delData {

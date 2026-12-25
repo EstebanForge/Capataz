@@ -84,7 +84,7 @@ func (c *adblockController) ContentRulesFor(e *serviceEntry, globalEnabled bool)
 }
 
 func (a *capatazApp) adBlockNeeded() bool {
-	for _, e := range a.registry.Snapshot() {
+	for _, e := range a.runtime.Snapshot() {
 		if e.spec.EffectiveAdBlock(a.appCfg.AdBlockEnabled()) {
 			return true
 		}
@@ -297,9 +297,9 @@ func compileChunk(id, data string) (compiled []*mygo.ContentRules, keptRaw []jso
 }
 
 func (a *capatazApp) applyAdBlockToPages(reload bool) {
-	entries := a.registry.Snapshot()
+	entries := a.runtime.Snapshot()
 	for _, e := range entries {
-		view := a.registry.View(e)
+		view := a.runtime.View(e)
 		if view == nil {
 			continue
 		}

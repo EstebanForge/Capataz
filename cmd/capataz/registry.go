@@ -121,16 +121,18 @@ func (r *serviceRegistry) EndLoading(id string) {
 	r.mu.Unlock()
 }
 
-func (r *serviceRegistry) SetView(e *serviceEntry, view *mygo.WebView) {
+func (r *serviceRegistry) SetView(e *serviceEntry, view serviceView) {
 	r.mu.Lock()
 	e.view = view
+	e.viewGen++
 	r.mu.Unlock()
 }
 
-func (r *serviceRegistry) TakeView(e *serviceEntry) *mygo.WebView {
+func (r *serviceRegistry) TakeView(e *serviceEntry) serviceView {
 	r.mu.Lock()
 	view := e.view
 	e.view = nil
+	e.viewGen++
 	r.mu.Unlock()
 	return view
 }
@@ -160,13 +162,22 @@ func (r *serviceRegistry) EndSuspend(e *serviceEntry) {
 	r.mu.Unlock()
 }
 
-func (r *serviceRegistry) View(e *serviceEntry) *mygo.WebView {
+func (r *serviceRegistry) View(e *serviceEntry) serviceView {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e == nil {
 		return nil
 	}
 	return e.view
+}
+
+func (r *serviceRegistry) ViewKey(e *serviceEntry) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e == nil {
+		return 0
+	}
+	return e.viewGen
 }
 
 func (r *serviceRegistry) MarkLoaded(e *serviceEntry) {

@@ -5,9 +5,17 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 
 	"github.com/EstebanForge/Capataz/internal/services"
 )
+
+type fakeServiceView struct{}
+
+func (fakeServiceView) Page() *mygo.Page         { return nil }
+func (fakeServiceView) Focus()                   {}
+func (fakeServiceView) Destroy()                 {}
+func (fakeServiceView) Native() ui.NativeWebView { return nil }
 
 func TestServiceLifecycleTransitionMatrix(t *testing.T) {
 	allStates := []serviceLifecycleState{
@@ -101,25 +109,25 @@ func TestIdleSuspendCandidates(t *testing.T) {
 	)
 
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
-	dummyView := &mygo.WebView{}
+	dummyView := fakeServiceView{}
 	for _, id := range []string{"active", "idle-below", "idle-exact", "idle-over", "audible", "suspended"} {
-		e := app.registry.ByID(id)
-		app.registry.SetView(e, dummyView)
+		e := app.runtime.ByID(id)
+		app.runtime.SetView(e, dummyView)
 		e.applyLifecycle(eventWebViewCreated)
-		app.touchServiceActivity(e, now.Add(-60*time.Minute))
+		app.runtime.TouchActivity(e, now.Add(-60*time.Minute))
 	}
-	app.touchServiceActivity(app.registry.ByID("idle-below"), now.Add(-29*time.Minute))
-	app.touchServiceActivity(app.registry.ByID("idle-exact"), now.Add(-30*time.Minute))
-	app.touchServiceActivity(app.registry.ByID("idle-over"), now.Add(-31*time.Minute))
-	app.registry.ByID("audible").audible.Set(true)
-	app.registry.ByID("suspended").applyLifecycle(eventServiceSuspended)
+	app.runtime.TouchActivity(app.runtime.ByID("idle-below"), now.Add(-29*time.Minute))
+	app.runtime.TouchActivity(app.runtime.ByID("idle-exact"), now.Add(-30*time.Minute))
+	app.runtime.TouchActivity(app.runtime.ByID("idle-over"), now.Add(-31*time.Minute))
+	app.runtime.ByID("audible").audible.Set(true)
+	app.runtime.ByID("suspended").applyLifecycle(eventServiceSuspended)
 
 	// Opt-in default (0 minutes) returns no candidates.
-	if got := app.idleSuspendCandidates(now, 0); len(got) != 0 {
+	if got := app.runtime.IdleSuspendCandidates(now, 0); len(got) != 0 {
 		t.Fatalf("idleSuspendCandidates(0) = %d, want 0", len(got))
 	}
 
-	got := app.idleSuspendCandidates(now, 30)
+	got := app.runtime.IdleSuspendCandidates(now, 30)
 	if len(got) != 2 || got[0].spec.ID != "idle-exact" || got[1].spec.ID != "idle-over" {
 		ids := make([]string, len(got))
 		for i, e := range got {
@@ -135,12 +143,12 @@ func TestSelectServiceTouchesPreviousActivity(t *testing.T) {
 		services.Spec{ID: "beta", Name: "Beta", URL: "https://beta.example.com/"},
 	)
 	old := time.Now().Add(-2 * time.Hour)
-	alpha := app.registry.ByID("alpha")
-	app.touchServiceActivity(alpha, old)
-	app.selectService(app.registry.ByID("beta"))
-	app.registry.mu.Lock()
+	alpha := app.runtime.ByID("alpha")
+	app.runtime.TouchActivity(alpha, old)
+	app.selectService(app.runtime.ByID("beta"))
+	app.runtime.reg.mu.Lock()
 	got := alpha.lastActiveAt
-	app.registry.mu.Unlock()
+	app.runtime.reg.mu.Unlock()
 	if !got.After(old) {
 		t.Fatalf("previous service activity was not refreshed: %v", got)
 	}

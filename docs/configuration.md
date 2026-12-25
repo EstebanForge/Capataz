@@ -11,7 +11,7 @@ Config directory:
 - macOS: `~/Library/Application Support/Capataz/`
 - Windows: `%AppData%\Capataz\`
 
-Missing files and missing fields use defaults.
+Missing files and missing fields use defaults. Icon fetches only connect to public IP addresses, so custom services on localhost or private networks may load without an icon.
 
 ## App config
 
@@ -24,7 +24,10 @@ Missing files and missing fields use defaults.
 
 | Key | Values | Default |
 |---|---|---|
-| `user_agent` | string | Safari 27.3 macOS user agent |
+| `user_agent` | string | Platform default: Safari 27.3 on macOS, WebKitGTK-compatible on Linux |
+| `global_mods` | string array | `[]`. Mod IDs injected into every service as CSS/userscripts with `capataz.id` and `capataz.injectCSS` only |
+| `close_to_tray` | bool | `false`. Hide the window to the tray instead of quitting on close |
+| `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables |
 | `adblock` | bool | `true`. Block ads and trackers using EasyList, EasyPrivacy, and Peter Lowe's list |
 | `adblock_disabled_lists` | string array | `[]`. Filter list IDs to skip: `easylist`, `easyprivacy`, `peterlowes` |
 

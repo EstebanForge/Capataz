@@ -17,14 +17,21 @@ icon_dir="${prefix}/icons/hicolor/256x256/apps"
 
 mkdir -p "${bin_dir}" "${apps_dir}" "${icon_dir}"
 install -m 0755 "${bin_src}" "${bin_dir}/capataz"
-install -m 0644 "${icon_src}" "${icon_dir}/capataz.png"
+if command -v magick >/dev/null 2>&1; then
+    magick "${icon_src}" -resize 256x256 "${icon_dir}/capataz.png"
+elif command -v convert >/dev/null 2>&1; then
+    convert "${icon_src}" -resize 256x256 "${icon_dir}/capataz.png"
+else
+    install -m 0644 "${icon_src}" "${icon_dir}/capataz.png"
+fi
+chmod 0644 "${icon_dir}/capataz.png"
 
 cat > "${apps_dir}/capataz.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Capataz
 Comment=Desktop container for isolated web Services
-Exec=${bin_dir}/capataz
+Exec="${bin_dir}/capataz"
 Icon=capataz
 Terminal=false
 Categories=Network;WebBrowser;Office;

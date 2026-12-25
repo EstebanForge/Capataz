@@ -1,5 +1,19 @@
 # Changelog
 
+## 20261224.4
+
+- Ported from O'car Campos (@OcarCampos)'s `feat/hardening-perf-lifecycle-linux` branch:
+  - shared `netguard` public-IP dial guard and `fsutil` atomic writes; icon fetch now uses the public-only client.
+  - concurrent adblock list preparation, chunk pruning persisted back to cache, and live adblock reload on settings save.
+  - shadowed icon cache, service lifecycle FSM with renderer-crash recovery, RSS display, and optional idle auto-hibernate.
+  - `capatazApp` registry split, quick-switcher signal refactor, Linux default user agent, and `just install-linux` desktop install script.
+- Fixed adblock reload channel races and concurrent channel close.
+- Idle suspend now refreshes the previous service's activity when switching away.
+- Cleaned lifecycle state on unload with no view, and replaced unlocked `view` reads with registry accessors.
+- Shadowed icon cache invalidates when the raw icon changes; empty pruned chunks are persisted.
+- Documented `idle_suspend_minutes`, `global_mods`, `close_to_tray`, and the public-IP icon fetch rule.
+- Linux install script resizes the icon to 256px and quotes the Exec path.
+
 ## 20261224.3
 
 - Added a popular services catalog (19 presets) and a preset picker in the Add Service dialog, including Harvest and Jira URL placeholder options.

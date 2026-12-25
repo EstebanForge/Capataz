@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -278,20 +279,25 @@ func (a *capatazApp) wirePage(e *serviceEntry, page *mygo.Page) {
 }
 
 func (a *capatazApp) selectService(e *serviceEntry) {
+	now := time.Now()
+	if prev := a.active(); prev != nil && prev != e {
+		a.touchServiceActivity(prev, now)
+	}
 	a.panelMode.Set(panelService)
 	a.registry.activeID.Set(e.spec.ID)
-	a.touchServiceActivity(e, time.Now())
+	a.touchServiceActivity(e, now)
 	if e.lifecycle.State() == serviceCrashed {
 		a.unloadService(e)
 	}
 	a.ensureLoaded(e)
-	if e.view != nil && e.lifecycle.State() == serviceSuspended {
-		e.view.Page().Resume()
+	view := a.registry.View(e)
+	if view != nil && e.lifecycle.State() == serviceSuspended {
+		view.Page().Resume()
 		e.applyLifecycle(eventServiceResumed)
 		a.status.Set("Resumed " + e.spec.Name)
 	}
-	if e.view != nil {
-		e.view.Focus()
+	if view != nil {
+		view.Focus()
 	}
 }
 
@@ -300,23 +306,25 @@ func (a *capatazApp) reloadOrRecoverActive() {
 	if e == nil {
 		return
 	}
-	if e.lifecycle.State() == serviceCrashed || e.view == nil {
+	view := a.registry.View(e)
+	if e.lifecycle.State() == serviceCrashed || view == nil {
 		a.unloadService(e)
 		a.ensureLoaded(e)
-		if e.view != nil {
-			e.view.Focus()
+		if v := a.registry.View(e); v != nil {
+			v.Focus()
 		}
 		return
 	}
-	e.view.Page().Reload()
+	view.Page().Reload()
 }
 
 func (a *capatazApp) toggleSuspend() {
 	e := ui.Untrack(a.active)
-	if e == nil || e.view == nil {
+	view := a.registry.View(e)
+	if e == nil || view == nil {
 		return
 	}
-	page := e.view.Page()
+	page := view.Page()
 	if page.IsSuspended() || e.lifecycle.State() == serviceSuspended {
 		page.Resume()
 		e.applyLifecycle(eventServiceResumed)
@@ -339,11 +347,12 @@ func (a *capatazApp) toggleSuspend() {
 
 func (a *capatazApp) toggleMute() {
 	e := ui.Untrack(a.active)
-	if e == nil || e.view == nil {
+	view := a.registry.View(e)
+	if e == nil || view == nil {
 		return
 	}
 	next := !e.muted.Peek()
-	e.view.Page().SetAudioMuted(next)
+	view.Page().SetAudioMuted(next)
 	e.muted.Set(next)
 }
 
@@ -392,10 +401,11 @@ func (a *capatazApp) pollResourcesAndIdle(now time.Time) {
 	}
 	for _, e := range a.idleSuspendCandidates(now, a.appCfg.IdleSuspendMinutes) {
 		entry := e
-		if entry.view == nil {
+		view := a.registry.View(entry)
+		if view == nil {
 			continue
 		}
-		entry.view.Page().Suspend(func(err error) {
+		view.Page().Suspend(func(err error) {
 			if err != nil {
 				log.Printf("service=%s event=idle_suspend_failed err=%v", entry.spec.ID, err)
 				return
@@ -444,15 +454,16 @@ func (a *capatazApp) canNav(fn func(*mygo.Page) bool) func() bool {
 	return func() bool {
 		a.navigated.Get()
 		e := a.active()
-		return e != nil && e.view != nil && fn(e.view.Page())
+		view := a.registry.View(e)
+		return e != nil && view != nil && fn(view.Page())
 	}
 }
 
 func (a *capatazApp) doActive(fn func(*mygo.Page)) func() {
 	return func() {
 		e := ui.Untrack(a.active)
-		if e != nil && e.view != nil {
-			fn(e.view.Page())
+		if view := a.registry.View(e); view != nil {
+			fn(view.Page())
 		}
 	}
 }
@@ -601,8 +612,8 @@ func (a *capatazApp) reloadLoadedServices() {
 			continue
 		}
 		a.ensureLoaded(e)
-		if a.registry.activeID.Peek() == e.spec.ID && e.view != nil {
-			e.view.Focus()
+		if view := a.registry.View(e); view != nil && a.registry.activeID.Peek() == e.spec.ID {
+			view.Focus()
 		}
 	}
 }
@@ -619,14 +630,14 @@ func (a *capatazApp) unloadService(e *serviceEntry) {
 			a.bridge.UnregisterPage(view.Page())
 		}
 	}
-	if view == nil {
-		return
-	}
 	a.registry.MarkUnloaded(e)
 	e.pid.Set(0)
 	e.rssKB.Set(0)
 	e.audible.Set(false)
 	e.applyLifecycle(eventServiceUnloaded)
+	if view == nil {
+		return
+	}
 	view.Destroy()
 }
 
@@ -782,8 +793,8 @@ func (a *capatazApp) view() {
 				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, a.servicesPanel)
 				ui.Show(func() bool { return a.panelMode.Get() == panelSettings }, a.settingsPanel)
 				ui.Column().Hidden(func() bool { return a.panelMode.Get() != panelService }).Style(webviewWrapSt).Children(func() {
-					ui.For(a.registry.loaded, loadedRowKey, func(e *serviceEntry) {
-						ui.WebView(e.view).Style(webviewSt).Hidden(func() bool {
+					ui.For(a.registry.loaded, func(e *serviceEntry) string { return loadedRowKey(a.registry, e) }, func(e *serviceEntry) {
+						ui.WebView(a.registry.View(e)).Style(webviewSt).Hidden(func() bool {
 							return a.registry.activeID.Get() != e.spec.ID
 						})
 					})
@@ -876,11 +887,11 @@ func (a *capatazApp) setupTray() {
 	a.tray = tray
 }
 
-func loadedRowKey(e *serviceEntry) string {
+func loadedRowKey(r *serviceRegistry, e *serviceEntry) string {
 	if e == nil {
 		return ""
 	}
-	return fmt.Sprintf("%s#%p", e.spec.ID, e.view)
+	return fmt.Sprintf("%s#%p", e.spec.ID, r.View(e))
 }
 
 func serviceOrigin(rawURL string) string {
@@ -944,9 +955,10 @@ func main() {
 	}
 
 	stopMonitor := make(chan struct{})
+	var stopOnce sync.Once
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		app.quitting = true
-		closeOnce(stopMonitor)
+		stopOnce.Do(func() { close(stopMonitor) })
 	})
 
 	mygo.App.WhenReady(func() {

@@ -104,25 +104,14 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 	}
 	c.gen++
 	gen := c.gen
-	ready := c.ready
-	if ready == nil {
-		ready = make(chan struct{})
-		c.ready = ready
-	}
-	if applyExisting {
-		select {
-		case <-ready:
-			ready = make(chan struct{})
-			c.ready = ready
-		default:
-		}
-	}
+	ready := make(chan struct{})
+	c.ready = ready
 	c.timedOut.Store(false)
 
 	if !a.adBlockNeeded() {
 		c.rules = nil
 		c.mu.Unlock()
-		closeOnce(ready)
+		close(ready)
 		mygo.RunOnMain(func() {
 			c.status.Set(nil)
 			if applyExisting {
@@ -139,7 +128,7 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 
 	go func() {
 		defer cancel()
-		defer closeOnce(ready)
+		defer close(ready)
 		cacheDir := ""
 		if dir, err := os.UserCacheDir(); err == nil {
 			cacheDir = filepath.Join(dir, "Capataz", "adblock")
@@ -203,7 +192,10 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 				id := fmt.Sprintf("capataz-%s-%d", list.ID, i)
 				chunkRules, keptRaw, pruned := compileChunk(id, raw)
 				compiled = append(compiled, chunkRules...)
-				if pruned && len(keptRaw) > 0 {
+				if pruned {
+					if keptRaw == nil {
+						keptRaw = []json.RawMessage{}
+					}
 					if cleaned, err := json.Marshal(keptRaw); err == nil {
 						if err := mgr.SaveChunk(list.ID, i, cleaned); err != nil {
 							log.Printf("adblock id=%s event=cache_prune_error err=%v", id, err)
@@ -225,17 +217,6 @@ func (a *capatazApp) reloadAdBlock(applyExisting bool) {
 			a.applyAdBlockToPages(true)
 		})
 	}()
-}
-
-func closeOnce(ch chan struct{}) {
-	if ch == nil {
-		return
-	}
-	select {
-	case <-ch:
-	default:
-		close(ch)
-	}
 }
 
 // compileChunk compiles one JSON rule array. If the engine rejects it, the
@@ -276,16 +257,8 @@ func compileChunk(id, data string) (compiled []*mygo.ContentRules, keptRaw []jso
 
 func (a *capatazApp) applyAdBlockToPages(reload bool) {
 	entries := a.registry.Snapshot()
-	views := make(map[string]*mygo.WebView, len(entries))
-	a.registry.mu.Lock()
 	for _, e := range entries {
-		if e.view != nil {
-			views[e.spec.ID] = e.view
-		}
-	}
-	a.registry.mu.Unlock()
-	for _, e := range entries {
-		view := views[e.spec.ID]
+		view := a.registry.View(e)
 		if view == nil {
 			continue
 		}

@@ -141,6 +141,15 @@ func (r *serviceRegistry) HasView(e *serviceEntry) bool {
 	return e != nil && e.view != nil
 }
 
+func (r *serviceRegistry) View(e *serviceEntry) *mygo.WebView {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e == nil {
+		return nil
+	}
+	return e.view
+}
+
 func (r *serviceRegistry) MarkLoaded(e *serviceEntry) {
 	r.loaded.Update(func(cur []*serviceEntry) []*serviceEntry {
 		out := make([]*serviceEntry, len(cur)+1)

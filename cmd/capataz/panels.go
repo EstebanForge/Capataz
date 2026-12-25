@@ -499,7 +499,7 @@ func (a *capatazApp) saveSelectedService() {
 	if e.spec.Disabled && a.registry.activeID.Peek() == e.spec.ID {
 		a.registry.activeID.Set(firstEnabledID(a.panels.svcList.Peek()))
 	}
-	if e.view != nil && (e.spec.Disabled || needsReloadOnSave(oldSpec, e.spec)) {
+	if a.registry.HasView(e) && (e.spec.Disabled || needsReloadOnSave(oldSpec, e.spec)) {
 		a.unloadService(e)
 		if !e.spec.Disabled && a.registry.activeID.Peek() == e.spec.ID {
 			a.ensureLoaded(e)

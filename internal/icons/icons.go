@@ -79,9 +79,15 @@ func Cached(id string) ([]byte, bool) {
 // FetchShadowed returns the drop-shadowed PNG for id, serving the shadowed
 // disk cache when available so startup avoids repeated blur and PNG encoding.
 func FetchShadowed(ctx context.Context, id, pageURL string) ([]byte, error) {
-	if path, err := ShadowedCachePath(id); err == nil {
-		if data, readErr := os.ReadFile(path); readErr == nil && len(data) > 0 {
-			return data, nil
+	if shadowPath, err := ShadowedCachePath(id); err == nil {
+		if rawPath, rawErr := CachePath(id); rawErr == nil {
+			shadowInfo, shadowErr := os.Stat(shadowPath)
+			rawInfo, rawInfoErr := os.Stat(rawPath)
+			if shadowErr == nil && shadowInfo.Size() > 0 && (rawInfoErr != nil || !rawInfo.ModTime().After(shadowInfo.ModTime())) {
+				if data, readErr := os.ReadFile(shadowPath); readErr == nil && len(data) > 0 {
+					return data, nil
+				}
+			}
 		}
 	}
 	raw, err := Fetch(ctx, id, pageURL)
@@ -150,7 +156,13 @@ func save(id string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(path, data, 0o644)
+	if err := fsutil.WriteFileAtomic(path, data, 0o644); err != nil {
+		return err
+	}
+	if shadowPath, err := ShadowedCachePath(id); err == nil {
+		_ = os.Remove(shadowPath)
+	}
+	return nil
 }
 
 func hostOf(raw string) string {

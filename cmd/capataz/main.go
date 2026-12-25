@@ -22,6 +22,8 @@ import (
 )
 
 type serviceEntry struct {
+	// spec is owned by the main thread; runtime.UpdateSpec refreshes the
+	// reactive name and disabled signals.
 	spec           services.Spec
 	session        *mygo.Session
 	view           serviceView
@@ -157,7 +159,7 @@ func (a *capatazApp) startLoadIcon(e *serviceEntry) {
 	if a.iconLoader == nil || e == nil {
 		return
 	}
-	spec := a.runtime.Spec(e)
+	spec := e.spec
 	go a.iconLoader(e, spec)
 }
 
@@ -364,7 +366,7 @@ func (a *capatazApp) view() {
 						Children(func() {
 							ui.Icon(reloadSVG).Style(s.Width(14), s.Height(14))
 						})
-					ui.ButtonBase().Style(toolBtnSt).OnClick(func() { a.runtime.ToggleMute(a.runtime.Active()) }).Children(func() {
+					ui.ButtonBase().Style(toolBtnSt).OnClick(func() { a.runtime.ToggleMute(a.runtime.ActivePeek()) }).Children(func() {
 						ui.Icon(func() *ui.SVG {
 							e := a.runtime.Active()
 							if e != nil && e.muted.Get() {
@@ -380,7 +382,7 @@ func (a *capatazApp) view() {
 							return "Mute"
 						})
 					})
-					ui.ButtonBase().Style(toolBtnSt).OnClick(func() { a.runtime.ToggleSuspend(a.runtime.Active()) }).Children(func() {
+					ui.ButtonBase().Style(toolBtnSt).OnClick(func() { a.runtime.ToggleSuspend(a.runtime.ActivePeek()) }).Children(func() {
 						ui.Icon(func() *ui.SVG {
 							e := a.runtime.Active()
 							if e != nil && e.suspended.Get() {
@@ -401,7 +403,7 @@ func (a *capatazApp) view() {
 						ui.Text("DevTools")
 					})
 					ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
-						e := a.runtime.Active()
+						e := a.runtime.ActivePeek()
 						if e == nil {
 							return
 						}

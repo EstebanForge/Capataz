@@ -12,7 +12,7 @@ import (
 func TestCatalogUpdateRollsBackOnSaveFailure(t *testing.T) {
 	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
 	entry := app.runtime.ByID("a")
-	old := app.runtime.Spec(entry)
+	old := entry.spec
 	activeBefore := app.runtime.ActiveID().Peek()
 	next := old
 	next.Name = "Changed"
@@ -22,7 +22,7 @@ func TestCatalogUpdateRollsBackOnSaveFailure(t *testing.T) {
 	if _, err := app.catalog.Update(entry, next, true); err == nil {
 		t.Fatal("expected save error")
 	}
-	if got := app.runtime.Spec(entry); got.Name != old.Name || got.URL != old.URL {
+	if got := entry.spec; got.Name != old.Name || got.URL != old.URL {
 		t.Fatalf("spec mutated on failed save: %+v", got)
 	}
 	if got := app.runtime.ActiveID().Peek(); got != activeBefore {
@@ -33,7 +33,7 @@ func TestCatalogUpdateRollsBackOnSaveFailure(t *testing.T) {
 	if _, err := app.catalog.Update(entry, next, true); err != nil {
 		t.Fatalf("Update after restore: %v", err)
 	}
-	if got := app.runtime.Spec(entry); got.Name != "Changed" || got.URL != "https://b.example.com/" {
+	if got := entry.spec; got.Name != "Changed" || got.URL != "https://b.example.com/" {
 		t.Fatalf("spec not committed: %+v", got)
 	}
 }
@@ -41,7 +41,7 @@ func TestCatalogUpdateRollsBackOnSaveFailure(t *testing.T) {
 func TestCatalogUpdateEffectsAdblockAndReload(t *testing.T) {
 	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/", AdBlock: boolPtrTest(false)})
 	entry := app.runtime.ByID("a")
-	old := app.runtime.Spec(entry)
+	old := entry.spec
 	next := old
 	next.URL = "https://b.example.com/"
 	next.AdBlock = nil
@@ -64,7 +64,7 @@ func TestCatalogUpdateAdblockDoesNotRecompileWhenRulesExist(t *testing.T) {
 		services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/", AdBlock: boolPtrTest(false)},
 	)
 	entry := app.runtime.ByID("b")
-	next := app.runtime.Spec(entry)
+	next := entry.spec
 	next.AdBlock = nil
 	eff, err := app.catalog.Update(entry, next, true)
 	if err != nil {
@@ -77,7 +77,7 @@ func TestCatalogUpdateAdblockDoesNotRecompileWhenRulesExist(t *testing.T) {
 
 func TestCatalogAddAndRemovePersistList(t *testing.T) {
 	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
-	entry, err := app.catalog.Add(services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/"})
+	entry, _, err := app.catalog.Add(services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/"}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestCatalogMutationsRollBackOnSaveFailure(t *testing.T) {
 		services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/"},
 	)
 	app.catalog.save = func([]services.Spec) error { return errors.New("disk full") }
-	if _, err := app.catalog.Add(services.Spec{ID: "c", Name: "C", URL: "https://c.example.com/"}); err == nil {
+	if _, _, err := app.catalog.Add(services.Spec{ID: "c", Name: "C", URL: "https://c.example.com/"}, true); err == nil {
 		t.Fatal("Add: expected save error")
 	}
 	if got := len(app.runtime.Snapshot()); got != 2 {
@@ -165,7 +165,7 @@ func TestCatalogMutationsRollBackOnSaveFailure(t *testing.T) {
 func TestCatalogUpdateSignalsNameAndDisabled(t *testing.T) {
 	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
 	entry := app.runtime.ByID("a")
-	next := app.runtime.Spec(entry)
+	next := entry.spec
 	next.Name = "Renamed"
 	next.Disabled = true
 	if _, err := app.catalog.Update(entry, next, true); err != nil {
@@ -187,5 +187,21 @@ func TestCatalogMoveReordersList(t *testing.T) {
 	got := app.runtime.Snapshot()
 	if len(got) != 2 || got[0].spec.ID != "b" || got[1].spec.ID != "a" {
 		t.Fatalf("order = %v, want [b a]", got)
+	}
+}
+
+func TestCatalogAddRecompilesAdblockWhenFirstNeeded(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/", AdBlock: boolPtrTest(false)})
+	_, eff, err := app.catalog.Add(services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eff.RecompileAdblock {
+		t.Fatal("expected RecompileAdblock when adding the first adblocked service")
+	}
+	var gotRecompile bool
+	app.catalog.Apply(eff, func(recompile bool) { gotRecompile = recompile })
+	if !gotRecompile {
+		t.Fatal("Apply did not forward RecompileAdblock")
 	}
 }

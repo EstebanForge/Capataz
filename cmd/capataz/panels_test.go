@@ -467,6 +467,7 @@ func TestHideOrRemoveActiveSwitchesToNextEnabled(t *testing.T) {
 		services.Spec{ID: "jira", Name: "Jira", URL: "https://acme.atlassian.net/"},
 	)
 	app.runtime.SetActiveID("gmail")
+	app.panelMode.Set(panelServices)
 	app.panels.loadEntry(app.runtime.ByID("gmail"))
 	app.panels.editEnabled.Set(false)
 	app.saveSelectedService()
@@ -474,11 +475,17 @@ func TestHideOrRemoveActiveSwitchesToNextEnabled(t *testing.T) {
 	if got := app.runtime.ActiveID().Peek(); got != "jira" {
 		t.Fatalf("after hiding active, activeID = %q, want jira", got)
 	}
+	if got := app.panelMode.Peek(); got != panelServices {
+		t.Fatalf("hiding active service changed panelMode to %q", got)
+	}
 
 	app.panels.removeTargetID.Set("jira")
 	app.confirmRemoveService()
 	if got := app.runtime.ActiveID().Peek(); got != "" {
 		t.Fatalf("after removing last enabled service, activeID = %q, want empty", got)
+	}
+	if got := app.panelMode.Peek(); got != panelServices {
+		t.Fatalf("removing active service changed panelMode to %q", got)
 	}
 }
 

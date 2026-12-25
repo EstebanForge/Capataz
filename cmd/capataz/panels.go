@@ -438,7 +438,7 @@ func (a *capatazApp) saveSelectedService() {
 	if e == nil {
 		return
 	}
-	oldSpec := a.runtime.Spec(e)
+	oldSpec := e.spec
 	nextSpec := oldSpec
 	nextSpec.Name = strings.TrimSpace(a.panels.editName.Peek())
 	if nextSpec.Name == "" {
@@ -500,7 +500,7 @@ func (a *capatazApp) confirmAddService() {
 			spec.Options = opts
 		}
 	}
-	entry, err := a.catalog.Add(spec)
+	entry, eff, err := a.catalog.Add(spec, a.appCfg.AdBlockEnabled())
 	if err != nil {
 		a.status.Set("Add failed: " + err.Error())
 		log.Printf("services save: %v", err)
@@ -510,6 +510,7 @@ func (a *capatazApp) confirmAddService() {
 	a.panels.addOpen.Set(false)
 	a.refreshMenuLabels()
 	a.status.Set("Added " + spec.Name + " (saved to services.json)")
+	a.catalog.Apply(eff, a.applyAdblockChange)
 	a.startLoadIcon(entry)
 }
 

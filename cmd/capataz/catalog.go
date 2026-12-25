@@ -14,7 +14,7 @@ import (
 type catalogEffects struct {
 	RevokeTokenID    string
 	ReloadID         string
-	DisabledActive   bool
+	NeedsFallback    bool
 	RecompileAdblock bool
 	Removed          *serviceEntry
 	DeleteDataID     string
@@ -53,7 +53,7 @@ func revokeTokenOnSave(old, cur services.Spec) bool {
 func (c *serviceCatalog) specs(list []*serviceEntry) []services.Spec {
 	specs := make([]services.Spec, 0, len(list))
 	for _, e := range list {
-		specs = append(specs, c.runtime.Spec(e))
+		specs = append(specs, e.spec)
 	}
 	return specs
 }
@@ -65,12 +65,12 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 	if err := next.ValidateOptions(); err != nil {
 		return catalogEffects{}, err
 	}
-	old := c.runtime.Spec(e)
+	old := e.spec
 	list := c.runtime.Snapshot()
 	specs := make([]services.Spec, 0, len(list))
 	oldNeeded, newNeeded := false, false
 	for _, item := range list {
-		oldSpec := c.runtime.Spec(item)
+		oldSpec := item.spec
 		if oldSpec.EffectiveAdBlock(globalAdblock) {
 			oldNeeded = true
 		}
@@ -98,7 +98,7 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 		eff.ReloadID = next.ID
 	}
 	if next.Disabled && c.runtime.ActiveID().Peek() == next.ID {
-		eff.DisabledActive = true
+		eff.NeedsFallback = true
 	}
 	if !oldNeeded && newNeeded {
 		eff.RecompileAdblock = true
@@ -106,19 +106,31 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 	return eff, nil
 }
 
-func (c *serviceCatalog) Add(spec services.Spec) (*serviceEntry, error) {
+func (c *serviceCatalog) Add(spec services.Spec, globalAdblock bool) (*serviceEntry, catalogEffects, error) {
 	if err := spec.ValidateOptions(); err != nil {
-		return nil, err
+		return nil, catalogEffects{}, err
 	}
 	list := c.runtime.Snapshot()
+	oldNeeded := false
+	for _, e := range list {
+		if e.spec.EffectiveAdBlock(globalAdblock) {
+			oldNeeded = true
+			break
+		}
+	}
+	newNeeded := oldNeeded || spec.EffectiveAdBlock(globalAdblock)
 	specs := c.specs(list)
 	specs = append(specs, spec)
 	if err := c.save(specs); err != nil {
-		return nil, err
+		return nil, catalogEffects{}, err
 	}
 	entry := c.runtime.Add(spec)
 	c.runtime.ReplaceAll(append(list, entry))
-	return entry, nil
+	eff := catalogEffects{}
+	if !oldNeeded && newNeeded {
+		eff.RecompileAdblock = true
+	}
+	return entry, eff, nil
 }
 
 func (c *serviceCatalog) Remove(id string, deleteData bool) (catalogEffects, error) {
@@ -146,7 +158,7 @@ func (c *serviceCatalog) Remove(id string, deleteData bool) (catalogEffects, err
 		eff.DeleteDataID = id
 	}
 	if c.runtime.ActiveID().Peek() == id {
-		eff.DisabledActive = true
+		eff.NeedsFallback = true
 	}
 	return eff, nil
 }
@@ -192,6 +204,8 @@ func (c *serviceCatalog) Apply(eff catalogEffects, applyAdblock func(recompile b
 		c.runtime.Unload(eff.Removed)
 	}
 	if eff.DeleteDataID != "" {
+		// Unload calls view.Destroy on the main thread; MyGo closes the native
+		// view and detaches the session before this deletion runs.
 		id := eff.DeleteDataID
 		if dir, err := os.UserConfigDir(); err == nil {
 			if err := os.RemoveAll(filepath.Join(dir, "Capataz", "sessions", "svc-"+id)); err != nil {
@@ -209,12 +223,11 @@ func (c *serviceCatalog) Apply(eff catalogEffects, applyAdblock func(recompile b
 			}
 		}
 	}
-	if eff.DisabledActive {
-		if next := firstEnabledEntry(c.runtime.Snapshot()); next != nil {
-			c.runtime.Activate(next)
-		} else {
-			c.runtime.SetActiveID("")
-		}
+	if eff.NeedsFallback {
+		c.runtime.FallbackActive(firstEnabledEntry(c.runtime.Snapshot()))
+	}
+	if applyAdblock != nil {
+		applyAdblock(eff.RecompileAdblock)
 	}
 	if eff.ReloadID != "" {
 		if e := c.runtime.ByID(eff.ReloadID); e != nil && c.runtime.HasView(e) {
@@ -223,8 +236,5 @@ func (c *serviceCatalog) Apply(eff catalogEffects, applyAdblock func(recompile b
 				c.runtime.EnsureLoaded(e)
 			}
 		}
-	}
-	if applyAdblock != nil {
-		applyAdblock(eff.RecompileAdblock)
 	}
 }

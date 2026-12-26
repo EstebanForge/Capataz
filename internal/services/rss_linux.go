@@ -16,5 +16,5 @@ func ProcessRSSKB(pid int) (int64, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return parseVmRSSKB(string(data))
+	return parseVmRSSKBBytes(data)
 }

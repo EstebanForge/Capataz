@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	goruntime "runtime"
 
 	"github.com/egoist/mygo"
 )
@@ -56,4 +57,15 @@ func (a *capatazApp) stopTrayProbe() {
 		a.trayProbeCancel()
 		a.trayProbeCancel = nil
 	}
+}
+
+func (a *capatazApp) syncTrayProbe() {
+	if goruntime.GOOS != "linux" {
+		return
+	}
+	if a.appCfg.CloseToTray {
+		a.startTrayProbe()
+		return
+	}
+	a.stopTrayProbe()
 }

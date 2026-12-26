@@ -7,6 +7,10 @@ default:
 
 build:
     mkdir -p bin
+    CGO_ENABLED=0 go build -trimpath -tags mygo_nodownload,mygo_noinspector -ldflags "-s -w" -o {{binary}} ./cmd/capataz
+
+dev:
+    mkdir -p bin
     CGO_ENABLED=0 go build -trimpath -o {{binary}} ./cmd/capataz
 
 run: build

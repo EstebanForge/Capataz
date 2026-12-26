@@ -64,16 +64,22 @@ func (a *capatazApp) reloadAdBlock() {
 }
 
 func (a *capatazApp) applyAdBlockToPages(reload bool) {
-	entries := a.runtime.Snapshot()
-	for _, e := range entries {
+	globalEnabled := a.appCfg.AdBlockEnabled()
+	for _, e := range a.runtime.Snapshot() {
 		view := a.runtime.View(e)
 		if view == nil {
 			continue
 		}
+		enabled := e.spec.EffectiveAdBlock(globalEnabled)
+		if !enabled && !e.adblockOn {
+			continue
+		}
 		page := view.Page()
-		rules := a.adblock.ContentRulesFor(e, a.appCfg.AdBlockEnabled())
+		rules := a.adblock.ContentRulesFor(e, globalEnabled)
+		entry := e
 		mygo.RunOnMain(func() {
 			page.SetContentRules(rules...)
+			entry.adblockOn = enabled
 			if reload && !page.IsSuspended() {
 				page.Reload()
 			}

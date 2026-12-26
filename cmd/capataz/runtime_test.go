@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -520,5 +521,29 @@ func TestCheckIdleDueMarksPageNilFailed(t *testing.T) {
 			t.Fatalf("idle check did not settle: failed=%v timer=%v", failed, timer != nil)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestQuickSlotsTrackRailOrderAndDisabled(t *testing.T) {
+	rt := newServiceRuntime([]services.Spec{
+		{ID: "a", Name: "A", URL: "https://a.example.com/"},
+		{ID: "b", Name: "B", URL: "https://b.example.com/"},
+		{ID: "c", Name: "C", URL: "https://c.example.com/"},
+	}, runtimeDeps{})
+	a, b, c := rt.ByID("a"), rt.ByID("b"), rt.ByID("c")
+	if a.quickSlot != 1 || b.quickSlot != 2 || c.quickSlot != 3 {
+		t.Fatalf("initial slots = %d,%d,%d", a.quickSlot, b.quickSlot, c.quickSlot)
+	}
+	next := b.spec
+	next.Disabled = true
+	rt.UpdateSpec(b, next)
+	if a.quickSlot != 1 || b.quickSlot != 0 || c.quickSlot != 2 {
+		t.Fatalf("slots after disable = %d,%d,%d", a.quickSlot, b.quickSlot, c.quickSlot)
+	}
+}
+
+func TestQuickSwitchPreloadDedupesModifierState(t *testing.T) {
+	if !strings.Contains(quickSwitchPreload, "if (held === last) return;") {
+		t.Fatal("quickSwitchPreload does not dedupe modifier state")
 	}
 }

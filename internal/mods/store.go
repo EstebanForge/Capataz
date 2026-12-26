@@ -24,6 +24,7 @@ const (
 type Store struct {
 	mu      sync.Mutex
 	baseDir string
+	cache   map[string]map[string]string
 }
 
 // NewStore creates a Store rooted at baseDir.
@@ -39,13 +40,21 @@ func (s *Store) filePath(modID string) (string, error) {
 }
 
 func (s *Store) readLocked(modID string) (map[string]string, error) {
+	if s.cache == nil {
+		s.cache = make(map[string]map[string]string)
+	}
+	if m, ok := s.cache[modID]; ok {
+		return m, nil
+	}
 	path, err := s.filePath(modID)
 	if err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string]string{}, nil
+		m := map[string]string{}
+		s.cache[modID] = m
+		return m, nil
 	}
 	if err != nil {
 		return nil, err
@@ -57,6 +66,7 @@ func (s *Store) readLocked(modID string) (map[string]string, error) {
 	if m == nil {
 		m = map[string]string{}
 	}
+	s.cache[modID] = m
 	return m, nil
 }
 
@@ -72,7 +82,14 @@ func (s *Store) writeLocked(modID string, m map[string]string) error {
 	if len(data) > maxStoreBytes {
 		return fmt.Errorf("mods: store exceeds %d bytes", maxStoreBytes)
 	}
-	return fsutil.WriteFileAtomic(path, data, 0o600)
+	if err := fsutil.WriteFileAtomic(path, data, 0o600); err != nil {
+		return err
+	}
+	if s.cache == nil {
+		s.cache = make(map[string]map[string]string)
+	}
+	s.cache[modID] = m
+	return nil
 }
 
 // Get returns the value for key and whether it exists.
@@ -104,8 +121,12 @@ func (s *Store) Set(modID, key, value string) error {
 	if _, exists := m[key]; !exists && len(m) >= maxStoreKeys {
 		return fmt.Errorf("mods: store exceeds %d keys", maxStoreKeys)
 	}
-	m[key] = value
-	return s.writeLocked(modID, m)
+	next := make(map[string]string, len(m)+1)
+	for k, v := range m {
+		next[k] = v
+	}
+	next[key] = value
+	return s.writeLocked(modID, next)
 }
 
 // Delete removes key for modID.
@@ -116,8 +137,13 @@ func (s *Store) Delete(modID, key string) error {
 	if err != nil {
 		return err
 	}
-	delete(m, key)
-	return s.writeLocked(modID, m)
+	next := make(map[string]string, len(m))
+	for k, v := range m {
+		if k != key {
+			next[k] = v
+		}
+	}
+	return s.writeLocked(modID, next)
 }
 
 // Keys returns the sorted key names stored for modID.

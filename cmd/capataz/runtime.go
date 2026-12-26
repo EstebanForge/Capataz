@@ -142,6 +142,7 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 	}
 	entries := make([]*serviceEntry, 0, len(specs))
 	for _, spec := range specs {
+		spec.CacheOrigins()
 		entries = append(entries, rt.Add(spec))
 	}
 	rt.entries = entries
@@ -154,6 +155,7 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 		}
 	}
 	rt.activeID = ui.NewSignal(activeID)
+	rt.recomputeQuickSlots()
 	return rt
 }
 
@@ -189,9 +191,32 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 		return
 	}
 	e.spec = spec
+	e.spec.CacheOrigins()
 	e.name.Set(spec.Name)
 	e.disabled.Set(spec.Disabled)
+	r.recomputeQuickSlots()
 	r.scheduleIdle()
+}
+
+func (r *serviceRuntime) recomputeQuickSlots() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, e := range r.entries {
+		if e == nil {
+			continue
+		}
+		if e.spec.Disabled {
+			e.quickSlot = 0
+			continue
+		}
+		n++
+		if n <= 10 {
+			e.quickSlot = n
+		} else {
+			e.quickSlot = 0
+		}
+	}
 }
 
 func (r *serviceRuntime) NativeView(e *serviceEntry) ui.NativeWebView {
@@ -258,7 +283,10 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	if origin != "" {
 		pageOpts.TrustedOrigins = []string{origin}
 	}
-	preload := quickSwitchPreload
+	preload := ""
+	if runtime.GOOS != "darwin" {
+		preload = quickSwitchPreload
+	}
 	var mod *mods.Mod
 	if !e.spec.ModDisabled {
 		var modErr error
@@ -303,6 +331,7 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 		r.wirePage(e, page, mod)
 	}
 	r.setView(e, view)
+	e.adblockOn = e.spec.EffectiveAdBlock(r.deps.AdBlockEnabled())
 	r.TouchActivity(e, r.deps.Now())
 	e.applyLifecycle(eventWebViewCreated)
 	r.markLoaded(e)
@@ -622,6 +651,7 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 	e.pid.Set(0)
 	e.rssKB.Set(0)
 	e.audible.Set(false)
+	e.adblockOn = false
 	e.applyLifecycle(eventServiceUnloaded)
 	if view != nil {
 		view.Destroy()
@@ -1039,6 +1069,7 @@ func (r *serviceRuntime) ReloadLoaded() {
 }
 
 func (r *serviceRuntime) Add(spec services.Spec) *serviceEntry {
+	spec.CacheOrigins()
 	entry := &serviceEntry{
 		spec:      spec,
 		session:   mygo.NewSession(spec.SessionName()),
@@ -1082,6 +1113,7 @@ func (r *serviceRuntime) ReplaceAll(list []*serviceEntry) {
 	r.entries = append([]*serviceEntry(nil), list...)
 	r.mu.Unlock()
 	r.railEntries.Set(append([]*serviceEntry(nil), list...))
+	r.recomputeQuickSlots()
 }
 
 func (r *serviceRuntime) Delete(id string) {

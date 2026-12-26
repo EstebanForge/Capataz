@@ -473,3 +473,17 @@ func TestLoadByID(t *testing.T) {
 		t.Fatalf("LoadByID(missing) = (%v, %v), want (nil, nil)", m, err)
 	}
 }
+
+func TestStoreServesCachedMap(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+	if err := store.Set("alpha", "k1", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "alpha.json")); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := store.Get("alpha", "k1"); err != nil || !ok || got != "v1" {
+		t.Fatalf("cached get = (%q, %v, %v), want v1", got, ok, err)
+	}
+}

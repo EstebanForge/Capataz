@@ -54,6 +54,8 @@ type meta struct {
 	SHA256       string    `json:"sha256,omitempty"`
 	Converter    string    `json:"converter,omitempty"`
 	Chunks       int       `json:"chunks,omitempty"`
+	RawSize      int64     `json:"raw_size,omitempty"`
+	RawModTime   int64     `json:"raw_mtime,omitempty"`
 	Stats        Stats     `json:"stats,omitempty"`
 }
 
@@ -133,56 +135,77 @@ func (m *Manager) prepareSource(ctx context.Context, src Source) (CompiledList, 
 	rawPath := filepath.Join(m.Dir, src.ID+".txt")
 	metaPath := filepath.Join(m.Dir, src.ID+".meta.json")
 
-	raw, rawErr := os.ReadFile(rawPath)
 	var md meta
 	if data, err := os.ReadFile(metaPath); err == nil {
 		_ = json.Unmarshal(data, &md)
 	}
-
-	needFetch := rawErr != nil || md.FetchedAt.IsZero() || m.Now().Sub(md.FetchedAt) > cacheTTL
+	rawInfo, statErr := os.Stat(rawPath)
+	now := m.Now()
+	needFetch := statErr != nil || md.FetchedAt.IsZero() || now.Sub(md.FetchedAt) > cacheTTL
 	if needFetch {
-		body, etag, lastMod, fetched, err := m.fetch(ctx, src, md, rawErr == nil)
+		body, etag, lastMod, fetched, err := m.fetch(ctx, src, md, statErr == nil)
 		switch {
 		case err == nil && !fetched:
-			md.FetchedAt = m.Now()
+			md.FetchedAt = now
+			if statErr == nil {
+				md.RawSize = rawInfo.Size()
+				md.RawModTime = rawInfo.ModTime().UnixNano()
+			}
 			_ = writeMeta(metaPath, md)
 		case err == nil:
 			if list, ok := m.compileAndStore(src, body, etag, lastMod, md, rawPath, metaPath); ok {
 				return list, nil
 			}
 			// Invalid body: fall back to cache without refreshing the TTL.
-		case rawErr != nil && !m.cachedChunksAvailable(src.ID, md):
+		case statErr != nil && !m.cachedChunksAvailable(src.ID, md):
 			return CompiledList{}, err
 		}
+		rawInfo, statErr = os.Stat(rawPath)
 	}
-	if rawErr == nil {
-		sum := sha256.Sum256(raw)
-		hash := hex.EncodeToString(sum[:])
-		if md.Converter == ConverterVersion && md.SHA256 == hash && md.Chunks > 0 && m.chunksExist(src.ID, md.Chunks) {
-			if rules, err := m.readChunks(src.ID, md.Chunks); err == nil {
-				_ = writeMeta(metaPath, md)
-				return CompiledList{ID: src.ID, Name: src.Name, Rules: rules, Stats: md.Stats}, nil
-			}
+	if statErr == nil && md.Converter == ConverterVersion && md.Chunks > 0 &&
+		md.RawSize == rawInfo.Size() && md.RawModTime == rawInfo.ModTime().UnixNano() &&
+		m.chunksExist(src.ID, md.Chunks) {
+		if rules, err := m.readChunks(src.ID, md.Chunks); err == nil {
+			return CompiledList{ID: src.ID, Name: src.Name, Rules: rules, Stats: md.Stats}, nil
 		}
-		converted, _ := Convert(string(raw))
-		chunks, err := converted.Chunks(m.MaxRules)
-		if err == nil && len(converted.Rules) > 0 {
-			rules := make([]string, 0, len(chunks))
-			for i, data := range chunks {
-				if err := fsutil.WriteFileAtomic(m.chunkPath(src.ID, i), data, 0o600); err != nil {
+	}
+	if statErr == nil {
+		raw, readErr := os.ReadFile(rawPath)
+		if readErr == nil {
+			sum := sha256.Sum256(raw)
+			hash := hex.EncodeToString(sum[:])
+			if md.Converter == ConverterVersion && md.SHA256 == hash && md.Chunks > 0 && m.chunksExist(src.ID, md.Chunks) {
+				if rules, err := m.readChunks(src.ID, md.Chunks); err == nil {
+					if md.RawSize != rawInfo.Size() || md.RawModTime != rawInfo.ModTime().UnixNano() {
+						md.RawSize = rawInfo.Size()
+						md.RawModTime = rawInfo.ModTime().UnixNano()
+						_ = writeMeta(metaPath, md)
+					}
+					return CompiledList{ID: src.ID, Name: src.Name, Rules: rules, Stats: md.Stats}, nil
+				}
+			}
+			converted, _ := Convert(string(raw))
+			chunks, err := converted.Chunks(m.MaxRules)
+			if err == nil && len(converted.Rules) > 0 {
+				rules := make([]string, 0, len(chunks))
+				for i, data := range chunks {
+					if err := fsutil.WriteFileAtomic(m.chunkPath(src.ID, i), data, 0o600); err != nil {
+						return CompiledList{}, err
+					}
+					rules = append(rules, string(data))
+				}
+				m.removeExtraChunks(src.ID, len(chunks))
+				md.SHA256 = hash
+				md.Converter = ConverterVersion
+				md.Chunks = len(chunks)
+				md.RawSize = rawInfo.Size()
+				md.RawModTime = rawInfo.ModTime().UnixNano()
+				md.Stats = converted.Stats
+				if err := writeMeta(metaPath, md); err != nil {
 					return CompiledList{}, err
 				}
-				rules = append(rules, string(data))
+				return CompiledList{ID: src.ID, Name: src.Name, Rules: rules, Stats: converted.Stats}, nil
 			}
-			m.removeExtraChunks(src.ID, len(chunks))
-			md.SHA256 = hash
-			md.Converter = ConverterVersion
-			md.Chunks = len(chunks)
-			md.Stats = converted.Stats
-			if err := writeMeta(metaPath, md); err != nil {
-				return CompiledList{}, err
-			}
-			return CompiledList{ID: src.ID, Name: src.Name, Rules: rules, Stats: converted.Stats}, nil
 		}
 	}
 	if m.cachedChunksAvailable(src.ID, md) {
@@ -190,8 +213,8 @@ func (m *Manager) prepareSource(ctx context.Context, src Source) (CompiledList, 
 			return CompiledList{ID: src.ID, Name: src.Name, Rules: rules, Stats: md.Stats}, nil
 		}
 	}
-	if rawErr != nil {
-		return CompiledList{}, rawErr
+	if statErr != nil {
+		return CompiledList{}, statErr
 	}
 	return CompiledList{}, fmt.Errorf("convert: no usable rules")
 }
@@ -213,6 +236,10 @@ func (m *Manager) compileAndStore(src Source, body []byte, etag, lastMod string,
 	if err := fsutil.WriteFileAtomic(rawPath, body, 0o600); err != nil {
 		return CompiledList{}, false
 	}
+	rawInfo, err := os.Stat(rawPath)
+	if err != nil {
+		return CompiledList{}, false
+	}
 	rules := make([]string, 0, len(chunks))
 	for i, data := range chunks {
 		if err := fsutil.WriteFileAtomic(m.chunkPath(src.ID, i), data, 0o600); err != nil {
@@ -228,6 +255,8 @@ func (m *Manager) compileAndStore(src Source, body []byte, etag, lastMod string,
 	md.SHA256 = hex.EncodeToString(sum[:])
 	md.Converter = ConverterVersion
 	md.Chunks = len(chunks)
+	md.RawSize = rawInfo.Size()
+	md.RawModTime = rawInfo.ModTime().UnixNano()
 	md.Stats = converted.Stats
 	if err := writeMeta(metaPath, md); err != nil {
 		return CompiledList{}, false

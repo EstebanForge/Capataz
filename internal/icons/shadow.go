@@ -3,7 +3,6 @@ package icons
 import (
 	"bytes"
 	"image"
-	"image/color"
 	"image/draw"
 	"image/png"
 	"math"
@@ -41,17 +40,7 @@ func WithDropShadow(data []byte) ([]byte, error) {
 
 	// Extract source alpha offset vertically by dy into a full-canvas buffer.
 	alpha := make([]float32, outW*outH)
-	for y := range h {
-		dstY := y + pad + dy
-		if dstY < 0 || dstY >= outH {
-			continue
-		}
-		row := dstY * outW
-		for x := range w {
-			_, _, _, a := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			alpha[row+x+pad] = float32(a) / 65535.0
-		}
-	}
+	extractAlpha(src, b, alpha, outW, outH, pad, dy)
 
 	// Two-pass separable box blur approximates a soft Gaussian falloff.
 	tmp := make([]float32, outW*outH)
@@ -61,15 +50,24 @@ func WithDropShadow(data []byte) ([]byte, error) {
 	boxBlurV(tmp, alpha, outW, outH, radius)
 
 	canvas := image.NewNRGBA(image.Rect(0, 0, outW, outH))
-	for i, a := range alpha {
-		if a <= 0 {
-			continue
+	for y := range outH {
+		row := y * outW
+		dst := y * canvas.Stride
+		for x := range outW {
+			a := alpha[row+x]
+			if a <= 0 {
+				continue
+			}
+			v := uint8(math.Round(float64(a) * shadowAlpha * 255.0))
+			if v == 0 {
+				continue
+			}
+			i := dst + x*4
+			canvas.Pix[i] = shadowR
+			canvas.Pix[i+1] = shadowG
+			canvas.Pix[i+2] = shadowB
+			canvas.Pix[i+3] = v
 		}
-		v := uint8(math.Round(float64(a) * shadowAlpha * 255.0))
-		if v == 0 {
-			continue
-		}
-		canvas.SetNRGBA(i%outW, i/outW, color.NRGBA{R: shadowR, G: shadowG, B: shadowB, A: v})
 	}
 
 	draw.Draw(canvas, image.Rect(pad, pad, pad+w, pad+h), src, b.Min, draw.Over)
@@ -81,36 +79,78 @@ func WithDropShadow(data []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func extractAlpha(src image.Image, b image.Rectangle, alpha []float32, outW, outH, pad, dy int) {
+	w, h := b.Dx(), b.Dy()
+	fill := func(px func(x, y int) uint8) {
+		for y := range h {
+			dstY := y + pad + dy
+			if dstY < 0 || dstY >= outH {
+				continue
+			}
+			row := dstY * outW
+			for x := range w {
+				alpha[row+x+pad] = float32(px(x, y)) / 255.0
+			}
+		}
+	}
+	switch img := src.(type) {
+	case *image.NRGBA:
+		fill(func(x, y int) uint8 {
+			return img.Pix[(y+b.Min.Y-img.Rect.Min.Y)*img.Stride+(x+b.Min.X-img.Rect.Min.X)*4+3]
+		})
+	case *image.RGBA:
+		fill(func(x, y int) uint8 {
+			return img.Pix[(y+b.Min.Y-img.Rect.Min.Y)*img.Stride+(x+b.Min.X-img.Rect.Min.X)*4+3]
+		})
+	case *image.Alpha:
+		fill(func(x, y int) uint8 {
+			return img.Pix[(y+b.Min.Y-img.Rect.Min.Y)*img.Stride+(x+b.Min.X-img.Rect.Min.X)]
+		})
+	case *image.Gray:
+		fill(func(int, int) uint8 { return 255 })
+	default:
+		fill(func(x, y int) uint8 {
+			_, _, _, a := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			return uint8(a >> 8)
+		})
+	}
+}
+
 func boxBlurH(src, dst []float32, w, h, r int) {
 	norm := float32(2*r + 1)
 	for y := range h {
 		row := y * w
+		var sum float32
+		for k := 0; k <= r && k < w; k++ {
+			sum += src[row+k]
+		}
 		for x := range w {
-			var sum float32
-			for k := -r; k <= r; k++ {
-				ix := x + k
-				if ix >= 0 && ix < w {
-					sum += src[row+ix]
-				}
-			}
 			dst[row+x] = sum / norm
+			if add := x + r + 1; add < w {
+				sum += src[row+add]
+			}
+			if sub := x - r; sub >= 0 {
+				sum -= src[row+sub]
+			}
 		}
 	}
 }
 
 func boxBlurV(src, dst []float32, w, h, r int) {
 	norm := float32(2*r + 1)
-	for y := range h {
-		row := y * w
-		for x := range w {
-			var sum float32
-			for k := -r; k <= r; k++ {
-				iy := y + k
-				if iy >= 0 && iy < h {
-					sum += src[iy*w+x]
-				}
+	for x := range w {
+		var sum float32
+		for k := 0; k <= r && k < h; k++ {
+			sum += src[k*w+x]
+		}
+		for y := range h {
+			dst[y*w+x] = sum / norm
+			if add := y + r + 1; add < h {
+				sum += src[add*w+x]
 			}
-			dst[row+x] = sum / norm
+			if sub := y - r; sub >= 0 {
+				sum -= src[sub*w+x]
+			}
 		}
 	}
 }

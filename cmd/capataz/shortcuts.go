@@ -16,23 +16,27 @@ const quickSwitchPreload = `(function() {
   'use strict';
   var mac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || '');
   if (mac) return;
-  var send = function(e) {
+  var last = false;
+  var send = function(held) {
+    held = !!held;
+    if (held === last) return;
+    last = held;
     try {
-      var p = window.mygo.call('capatazui.SetModifierHeld', !!e.ctrlKey);
+      var p = window.mygo.call('capatazui.SetModifierHeld', held);
       if (p && typeof p.catch === 'function') p.catch(function() {});
     } catch (err) {}
   };
+  var sync = function(e) { send(!!e.ctrlKey); };
   window.addEventListener('keydown', function(e) {
-    if (e.key === 'Meta' || e.key === 'Control') send(e);
+    if (e.key === 'Meta' || e.key === 'Control') sync(e);
   }, true);
-  window.addEventListener('keyup', send, true);
-  window.addEventListener('mousedown', send, true);
-  window.addEventListener('blur', function() {
-    try {
-      var p = window.mygo.call('capatazui.SetModifierHeld', false);
-      if (p && typeof p.catch === 'function') p.catch(function() {});
-    } catch (err) {}
-  });
+  window.addEventListener('keyup', function(e) {
+    if (last || e.key === 'Control' || e.key === 'Meta') sync(e);
+  }, true);
+  window.addEventListener('mousedown', function(e) {
+    if (last || e.ctrlKey) sync(e);
+  }, true);
+  window.addEventListener('blur', function() { send(false); });
 })();
 `
 
@@ -66,20 +70,10 @@ func (a *capatazApp) quickServices() []*serviceEntry {
 }
 
 func (a *capatazApp) quickIndex(e *serviceEntry) int {
-	n := 0
-	for _, entry := range a.runtime.RailEntries()() {
-		if entry.spec.Disabled {
-			continue
-		}
-		n++
-		if n > 10 {
-			return 0
-		}
-		if entry.spec.ID == e.spec.ID {
-			return n
-		}
+	if e == nil {
+		return 0
 	}
-	return 0
+	return e.quickSlot
 }
 
 func quickLabel(n int) string {

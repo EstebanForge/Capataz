@@ -247,3 +247,36 @@ func TestManagerPrepareConcurrentOrderAndSaveChunk(t *testing.T) {
 		t.Fatalf("reloaded chunk = %q, want %q", reloaded[0].Rules[0], pruned)
 	}
 }
+
+func TestManagerWarmCacheDoesNotRewriteMeta(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("||ads.example^\n"))
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	m := &Manager{
+		Dir:     t.TempDir(),
+		Client:  srv.Client(),
+		Sources: []Source{{ID: "test", Name: "Test", URL: srv.URL}},
+		Now:     func() time.Time { return now },
+	}
+	if _, err := m.Prepare(context.Background()); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	metaPath := filepath.Join(m.Dir, "test.meta.json")
+	before, err := os.Stat(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if _, err := m.Prepare(context.Background()); err != nil {
+		t.Fatalf("Prepare warm: %v", err)
+	}
+	after, err := os.Stat(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !before.ModTime().Equal(after.ModTime()) {
+		t.Fatalf("warm cache rewrote meta: before=%v after=%v", before.ModTime(), after.ModTime())
+	}
+}

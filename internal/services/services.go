@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -21,6 +22,59 @@ type Spec struct {
 	ModDisabled bool
 	// AdBlock overrides the app ad blocking setting when non-nil.
 	AdBlock *bool
+
+	matcher *originMatcher
+}
+
+type originMatcher struct {
+	scheme    string
+	host      string
+	hostPort  string
+	inAppHost []string
+}
+
+// CacheOrigins precomputes the resolved origin and normalized in-app hosts
+// so navigation and permission checks avoid reparsing the template each time.
+func (s *Spec) CacheOrigins() {
+	if s == nil {
+		return
+	}
+	s.matcher = buildOriginMatcher(*s)
+}
+
+func (s Spec) originMatcher() *originMatcher {
+	if s.matcher != nil {
+		return s.matcher
+	}
+	return buildOriginMatcher(s)
+}
+
+func buildOriginMatcher(s Spec) *originMatcher {
+	m := &originMatcher{}
+	if svcURL, err := url.Parse(strings.TrimSpace(s.ResolvedURL())); err == nil {
+		m.scheme = strings.ToLower(svcURL.Scheme)
+		m.host = strings.ToLower(svcURL.Hostname())
+		m.hostPort = effectiveHostPort(svcURL)
+	}
+	for _, h := range s.InAppHosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h != "" {
+			m.inAppHost = append(m.inAppHost, h)
+		}
+	}
+	return m
+}
+
+func (m *originMatcher) hostInApp(host string) bool {
+	for _, h := range m.inAppHost {
+		if h == host {
+			return true
+		}
+		if strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:]) {
+			return true
+		}
+	}
+	return false
 }
 
 // EffectiveAdBlock reports whether ad blocking applies to this service.
@@ -42,24 +96,16 @@ func (s Spec) InAppAllowed(rawURL string) bool {
 	if host == "" {
 		return false
 	}
-	if svcURL, err := url.Parse(s.ResolvedURL()); err == nil && strings.EqualFold(svcURL.Hostname(), host) {
-		if u.Scheme == svcURL.Scheme || (svcURL.Scheme == "http" && u.Scheme == "https") {
+	m := s.originMatcher()
+	if m.host != "" && strings.EqualFold(m.host, host) {
+		if u.Scheme == m.scheme || (m.scheme == "http" && u.Scheme == "https") {
 			return true
 		}
 	}
 	if u.Scheme != "https" {
 		return false
 	}
-	for _, h := range s.InAppHosts {
-		h = strings.ToLower(strings.TrimSpace(h))
-		if h == host {
-			return true
-		}
-		if strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:]) {
-			return true
-		}
-	}
-	return false
+	return m.hostInApp(host)
 }
 
 // OriginAllowed reports whether rawURL is the Service's own origin (scheme,
@@ -73,8 +119,8 @@ func (s Spec) OriginAllowed(rawURL string) bool {
 	if host == "" {
 		return false
 	}
-	if svcURL, err := url.Parse(s.ResolvedURL()); err == nil &&
-		u.Scheme == svcURL.Scheme && effectiveHostPort(u) == effectiveHostPort(svcURL) {
+	m := s.originMatcher()
+	if m.host != "" && u.Scheme == m.scheme && effectiveHostPort(u) == m.hostPort {
 		return true
 	}
 	if u.Scheme != "https" {
@@ -83,16 +129,7 @@ func (s Spec) OriginAllowed(rawURL string) bool {
 	if effectiveHostPort(u) != host+":443" {
 		return false
 	}
-	for _, h := range s.InAppHosts {
-		h = strings.ToLower(strings.TrimSpace(h))
-		if h == host {
-			return true
-		}
-		if strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:]) {
-			return true
-		}
-	}
-	return false
+	return m.hostInApp(host)
 }
 
 func effectiveHostPort(u *url.URL) string {
@@ -221,16 +258,32 @@ func ParseUnreadCount(title string) int {
 }
 
 func parseVmRSSKB(status string) (int64, bool) {
-	for _, line := range strings.Split(status, "\n") {
-		if !strings.HasPrefix(line, "VmRSS:") {
+	return parseVmRSSKBBytes([]byte(status))
+}
+
+func parseVmRSSKBBytes(data []byte) (int64, bool) {
+	for len(data) > 0 {
+		line := data
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line = data[:i]
+			data = data[i+1:]
+		} else {
+			data = nil
+		}
+		if !bytes.HasPrefix(line, []byte("VmRSS:")) {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		rest := bytes.TrimSpace(line[len("VmRSS:"):])
+		i := 0
+		var kb int64
+		for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+			kb = kb*10 + int64(rest[i]-'0')
+			i++
+		}
+		if i == 0 {
 			return 0, false
 		}
-		kb, err := strconv.ParseInt(fields[1], 10, 64)
-		if err != nil || kb < 0 {
+		if i < len(rest) && rest[i] != ' ' && rest[i] != '\t' {
 			return 0, false
 		}
 		return kb, true

@@ -247,6 +247,7 @@ func (r *Runtime) Reload(needed bool, disabledIDs []string, cb ReloadCallbacks) 
 			for i, raw := range list.Rules {
 				id := fmt.Sprintf("capataz-%s-%d", list.ID, i)
 				chunkRules, keptRaw, pruned := r.compileChunk(id, raw)
+				list.Rules[i] = ""
 				compiled = append(compiled, chunkRules...)
 				if pruned {
 					if keptRaw == nil {

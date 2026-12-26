@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -41,6 +42,9 @@ type serviceEntry struct {
 	rssKB          *ui.Signal[int64]
 	lastActiveAt   time.Time
 	layoutGen      uint64
+	quickSlot      int
+	iconLoading    bool
+	adblockOn      bool
 	suspendPending bool
 	suspendFailed  bool
 	authChain      bool
@@ -81,6 +85,17 @@ type capatazApp struct {
 	status          *ui.Signal[string]
 	quitting        bool
 	iconLoader      func(*serviceEntry, services.Spec)
+	globalModsMu    sync.Mutex
+	globalModsKey   string
+	globalModsReady bool
+	globalMods      []*mods.Mod
+	modCacheMu      sync.Mutex
+	modCache        map[string]modCacheEntry
+}
+
+type modCacheEntry struct {
+	mod *mods.Mod
+	err error
 }
 
 func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
@@ -94,6 +109,7 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		aboutOpen: ui.NewSignal(false),
 		status:    ui.NewSignal("Ready"),
 		trayHost:  ui.NewSignal(trayHostUnknown),
+		modCache:  make(map[string]modCacheEntry),
 	}
 	app.runtime = newServiceRuntime(specs, runtimeDeps{
 		Views:   windowViewFactory{win: func() *mygo.Window { return app.win }},
@@ -104,6 +120,7 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 			}
 			return app.bridge
 		},
+		LoadMod:         app.loadMod,
 		GlobalPreload:   app.buildGlobalModsPreload,
 		Status:          func(msg string) { app.status.Set(msg) },
 		RunOnMain:       mygo.RunOnMain,
@@ -111,7 +128,10 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		AdBlockEnabled:  func() bool { return app.appCfg.AdBlockEnabled() },
 		IdleSuspendMins: func() int { return app.appCfg.IdleSuspendMinutes },
 		UserAgent:       func() string { return app.userAgent },
-		OnActivated:     func() { app.panelMode.Set(panelService) },
+		OnActivated: func() {
+			app.panelMode.Set(panelService)
+			app.syncTrayProbe()
+		},
 		OnUnreadChanged: app.updateTraySummary,
 		OnNavigated: func() {
 			app.navigated.Update(func(n int) int { return n + 1 })
@@ -166,9 +186,10 @@ func initial(name string) string {
 }
 
 func (a *capatazApp) startLoadIcon(e *serviceEntry) {
-	if a.iconLoader == nil || e == nil {
+	if a.iconLoader == nil || e == nil || e.iconLoading {
 		return
 	}
+	e.iconLoading = true
 	spec := e.spec
 	go a.iconLoader(e, spec)
 }
@@ -179,9 +200,11 @@ func (a *capatazApp) loadIcon(e *serviceEntry, spec services.Spec) {
 	data, err := icons.FetchShadowed(ctx, spec.ID, spec.ResolvedURL())
 	if err != nil {
 		log.Printf("service=%s event=icon_missing err=%v", spec.ID, err)
+		mygo.RunOnMain(func() { e.iconLoading = false })
 		return
 	}
 	mygo.RunOnMain(func() {
+		e.iconLoading = false
 		src, err := ui.DecodeImage(data)
 		if err != nil {
 			log.Printf("service=%s event=icon_decode err=%v", spec.ID, err)
@@ -255,6 +278,34 @@ func (a *capatazApp) aboutDialog() {
 	})
 }
 
+func (a *capatazApp) loadMod(serviceID string) (*mods.Mod, error) {
+	a.modCacheMu.Lock()
+	if entry, ok := a.modCache[serviceID]; ok {
+		a.modCacheMu.Unlock()
+		return entry.mod, entry.err
+	}
+	a.modCacheMu.Unlock()
+	m, err := mods.LoadForService(serviceID)
+	a.modCacheMu.Lock()
+	if a.modCache == nil {
+		a.modCache = make(map[string]modCacheEntry)
+	}
+	a.modCache[serviceID] = modCacheEntry{mod: m, err: err}
+	a.modCacheMu.Unlock()
+	return m, err
+}
+
+func (a *capatazApp) resetModCaches() {
+	a.modCacheMu.Lock()
+	a.modCache = make(map[string]modCacheEntry)
+	a.modCacheMu.Unlock()
+	a.globalModsMu.Lock()
+	a.globalModsReady = false
+	a.globalModsKey = ""
+	a.globalMods = nil
+	a.globalModsMu.Unlock()
+}
+
 func (a *capatazApp) buildGlobalModsPreload(serviceURL string) string {
 	ids := a.appCfg.GlobalMods
 	if len(ids) == 0 {
@@ -264,26 +315,39 @@ func (a *capatazApp) buildGlobalModsPreload(serviceURL string) string {
 	if u, err := neturl.Parse(serviceURL); err == nil {
 		host = strings.ToLower(u.Hostname())
 	}
-	loaded := make([]*mods.Mod, 0, len(ids))
-	for _, rawID := range ids {
-		id := strings.TrimSpace(rawID)
-		if id == "" {
-			continue
+	key := strings.Join(ids, "\x00")
+	a.globalModsMu.Lock()
+	if !a.globalModsReady || a.globalModsKey != key {
+		loaded := make([]*mods.Mod, 0, len(ids))
+		for _, rawID := range ids {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			m, err := a.loadMod(id)
+			if err != nil {
+				log.Printf("global_mod=%s event=mod_error err=%v", id, err)
+				continue
+			}
+			if m == nil {
+				log.Printf("global_mod=%s event=mod_missing", id)
+				continue
+			}
+			if len(m.Manifest.Capabilities) > 0 || len(m.Manifest.Secrets) > 0 || len(m.Manifest.InjectSecrets) > 0 {
+				log.Printf("global_mod=%s event=mod_skipped reason=requires_bridge", id)
+				continue
+			}
+			loaded = append(loaded, m)
 		}
-		m, err := mods.LoadByID(id)
-		if err != nil {
-			log.Printf("global_mod=%s event=mod_error err=%v", id, err)
-			continue
-		}
-		if m == nil {
-			log.Printf("global_mod=%s event=mod_missing", id)
-			continue
-		}
+		a.globalMods = loaded
+		a.globalModsKey = key
+		a.globalModsReady = true
+	}
+	base := a.globalMods
+	a.globalModsMu.Unlock()
+	loaded := make([]*mods.Mod, 0, len(base))
+	for _, m := range base {
 		if len(m.Manifest.Hosts) > 0 && !m.HostAllowed(host) {
-			continue
-		}
-		if len(m.Manifest.Capabilities) > 0 || len(m.Manifest.Secrets) > 0 || len(m.Manifest.InjectSecrets) > 0 {
-			log.Printf("global_mod=%s event=mod_skipped reason=requires_bridge", id)
 			continue
 		}
 		loaded = append(loaded, m)
@@ -655,25 +719,19 @@ func main() {
 		app.win.OnFocus(func() { app.runtime.RefreshActiveRSS() })
 		app.win.OnResize(func() { app.runtime.NoteWindowResized() })
 		watchNativeModifier(app)
-		app.startTrayProbe()
+		app.syncTrayProbe()
 		app.setupTray()
 		app.startAdBlock()
 
 		for _, entry := range app.runtime.Snapshot() {
-			app.startLoadIcon(entry)
-		}
-
-		// Start with two embedded webviews and two persistent sessions per spike step 1.
-		preloaded := 0
-		for _, entry := range app.runtime.Snapshot() {
 			if entry.spec.Disabled {
 				continue
 			}
-			app.runtime.EnsureLoaded(entry)
-			preloaded++
-			if preloaded == 2 {
-				break
-			}
+			app.startLoadIcon(entry)
+		}
+
+		if active := app.runtime.ActivePeek(); active != nil && !active.spec.Disabled {
+			app.runtime.EnsureLoaded(active)
 		}
 	})
 

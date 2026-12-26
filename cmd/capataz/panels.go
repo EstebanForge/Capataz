@@ -361,6 +361,12 @@ func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
 }
 
 func (a *capatazApp) openServices() {
+	a.syncTrayProbe()
+	for _, e := range a.runtime.Snapshot() {
+		if e.spec.Disabled && e.icon.Get() == nil {
+			a.startLoadIcon(e)
+		}
+	}
 	if e := a.selectedPanelEntry(); e != nil {
 		a.panels.loadEntry(e, a.appCfg.AdBlockEnabled())
 		a.runtime.RefreshServiceRSS(e)
@@ -370,6 +376,9 @@ func (a *capatazApp) openServices() {
 }
 
 func (a *capatazApp) openSettings() {
+	if runtime.GOOS == "linux" {
+		a.startTrayProbe()
+	}
 	a.panels.settings.Load(a.appCfg)
 	a.panelMode.Set(panelSettings)
 	a.status.Set("Settings")
@@ -431,6 +440,9 @@ func (a *capatazApp) saveSelectedService() {
 	}
 	a.refreshMenuLabels()
 	a.status.Set("Saved " + nextSpec.Name + " to services.json")
+	if !nextSpec.Disabled && e.icon.Get() == nil {
+		a.startLoadIcon(e)
+	}
 	a.catalog.Apply(eff, a.applyAdblockChange)
 }
 
@@ -626,7 +638,7 @@ func (a *capatazApp) servicesPanel() {
 
 					ui.Column().Style(settingsCardSt).Children(func() {
 						ui.Text("Mod").Style(s.FontSize(14), s.FontWeight(s.Semibold))
-						m, err := mods.LoadForService(e.spec.ID)
+						m, err := a.loadMod(e.spec.ID)
 						switch {
 						case err != nil:
 							ui.Text("Mod error: " + err.Error()).Style(mutedSt)
@@ -874,6 +886,8 @@ func (a *capatazApp) settingsPanel() {
 				eff := settingsDiff(a.appCfg, cfg)
 				a.appCfg = cfg
 				a.userAgent = cfg.EffectiveUserAgent()
+				a.resetModCaches()
+				a.syncTrayProbe()
 				a.runtime.RescheduleIdle()
 				switch {
 				case eff.ReloadServices && eff.AdblockChanged:

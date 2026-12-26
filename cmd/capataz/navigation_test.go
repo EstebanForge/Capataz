@@ -308,8 +308,14 @@ func TestDecideNavigationHTTPOwnHost(t *testing.T) {
 
 func TestDecideNavigationAuthChain(t *testing.T) {
 	spec := services.Spec{ID: "app", URL: "https://app.example.com/"}
-	if got := decideNavigation(spec, nil, navigationRequest{URL: "https://sso.corp.example/saml", CurrentURL: "https://login.microsoftonline.com/common", UserInitiated: true}); got != navAllow {
-		t.Fatalf("auth chain navigation = %s, want allow", got)
+	if got := decideNavigation(spec, nil, navigationRequest{URL: "https://sso.corp.example/saml", CurrentURL: "https://login.microsoftonline.com/common", UserInitiated: true}); got != navOpenExternal {
+		t.Fatalf("user-initiated unknown host from auth page = %s, want open_external", got)
+	}
+	if got := decideNavigation(spec, nil, navigationRequest{URL: "https://sso.corp.example/saml", CurrentURL: "https://login.microsoftonline.com/common", UserInitiated: false}); got != navAllow {
+		t.Fatalf("auth redirect navigation = %s, want allow", got)
+	}
+	if got := decideNavigation(spec, nil, navigationRequest{URL: "https://id.atlassian.com/login", CurrentURL: "https://login.microsoftonline.com/common", UserInitiated: true}); got != navAllow {
+		t.Fatalf("user-initiated auth host navigation = %s, want allow", got)
 	}
 	if got := decideNavigation(spec, nil, navigationRequest{URL: "https://sso.corp.example/saml", CurrentURL: "https://app.example.com/", UserInitiated: true}); got != navOpenExternal {
 		t.Fatalf("non-auth chain navigation = %s, want open_external", got)
@@ -349,9 +355,9 @@ func TestDecideNavigationPopupPolicy(t *testing.T) {
 	if got := decideNavigation(spec, mod, navigationRequest{
 		URL:           "https://adfs.corp.example/adfs/ls/",
 		CurrentURL:    "https://accounts.google.com/o/oauth2/auth",
-		UserInitiated: true,
+		UserInitiated: false,
 	}); got != navAllow {
-		t.Fatalf("popup auth-host navigation = %s, want allow", got)
+		t.Fatalf("popup auth redirect navigation = %s, want allow", got)
 	}
 }
 
@@ -361,6 +367,34 @@ func TestDecideNavigationAuthChainRejectsHTTP(t *testing.T) {
 		URL:           "http://adfs.corp.example/adfs/ls/",
 		CurrentURL:    "https://accounts.google.com/o/oauth2/auth",
 		UserInitiated: true,
+	}
+	if got := decideNavigation(spec, nil, req); got != navOpenExternal {
+		t.Fatalf("http auth-chain navigation = %s, want open_external", got)
+	}
+}
+
+func TestDecideNavigationWindowOpenRequiresUserGesture(t *testing.T) {
+	mod := writePopupMod(t)
+	spec := navSpec()
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL: "https://pop.example/oauth2/authorize", IsWindowOpen: true,
+	}); got != navIgnore {
+		t.Fatalf("script mod popup = %s, want ignore", got)
+	}
+	if got := decideNavigation(spec, nil, navigationRequest{
+		URL: "https://mail.example.com/settings", IsWindowOpen: true,
+	}); got != navIgnore {
+		t.Fatalf("script in-app window.open = %s, want ignore", got)
+	}
+}
+
+func TestDecideNavigationAuthChainHTTPDenied(t *testing.T) {
+	spec := services.Spec{ID: "app", URL: "https://app.example.com/"}
+	req := navigationRequest{
+		URL:           "http://evil.example/a",
+		CurrentURL:    "http://evil.example/a",
+		UserInitiated: true,
+		AuthChain:     true,
 	}
 	if got := decideNavigation(spec, nil, req); got != navOpenExternal {
 		t.Fatalf("http auth-chain navigation = %s, want open_external", got)

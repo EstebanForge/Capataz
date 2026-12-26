@@ -140,11 +140,12 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 	if !req.IsWindowOpen && req.AllowModHosts && mod != nil && mod.PopupAllowed(req.URL) {
 		return navAllow
 	}
-	inAuthChain := isAuthURL(req.URL) || isAuthURL(req.CurrentURL) || (req.AuthChain && sameOrigin(req.URL, req.CurrentURL))
-	if !req.IsWindowOpen && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.URL)), "https://") {
-		inAuthChain = isAuthURL(req.URL) || (req.AuthChain && sameOrigin(req.URL, req.CurrentURL))
-	}
+	targetHTTPS := strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.URL)), "https://")
+	inAuthChain := isAuthURL(req.URL) || (targetHTTPS && req.AuthChain && sameOrigin(req.URL, req.CurrentURL))
 	if req.IsWindowOpen {
+		if !req.UserInitiated {
+			return navIgnore
+		}
 		if mod != nil && mod.PopupAllowed(req.URL) {
 			return navOpenPopup
 		}

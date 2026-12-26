@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"log"
+	"math"
 	neturl "net/url"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -326,7 +328,11 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		r.mu.Lock()
 		authChain := e.authChain
 		r.mu.Unlock()
-		return r.handleWindowOpen(e, mod, page, req, e.url.Peek(), authChain, false)
+		return r.handleWindowOpen(e, mod, page, req, e.url.Peek(), authChain, false, func() {
+			r.mu.Lock()
+			e.authChain = true
+			r.mu.Unlock()
+		})
 	})
 	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
 		if isAuthURL(ev.URL) {
@@ -361,9 +367,12 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		prev := e.url.Peek()
 		e.url.Set(u)
 		r.mu.Lock()
-		if e.spec.InAppAllowed(u) {
+		switch {
+		case e.spec.InAppAllowed(u):
 			e.authChain = false
-		} else if isAuthURL(u) || isAuthURL(prev) {
+		case !strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://"):
+			e.authChain = false
+		case isAuthURL(u) || isAuthURL(prev):
 			e.authChain = true
 		}
 		r.mu.Unlock()
@@ -389,6 +398,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 	})
 	page.OnAudibleChanged(func(audible bool) {
 		e.audible.Set(audible)
+		r.TouchActivity(e, r.deps.Now())
 		r.scheduleIdle()
 	})
 	page.OnCaptureStateChanged(func(kind mygo.CaptureKind, state mygo.CaptureState) {
@@ -409,19 +419,20 @@ func securePermissionOrigin(rawURL string) bool {
 }
 
 func permissionGranted(spec services.Spec, origin string, perms []mygo.Permission) bool {
-	if !spec.OriginAllowed(origin) || !securePermissionOrigin(origin) {
+	if len(perms) == 0 || !spec.OriginAllowed(origin) || !securePermissionOrigin(origin) {
 		return false
 	}
 	for _, perm := range perms {
 		switch perm {
 		case mygo.PermissionCamera, mygo.PermissionMicrophone, mygo.PermissionNotifications:
-			return true
+		default:
+			return false
 		}
 	}
-	return false
+	return true
 }
 
-func (r *serviceRuntime) handleWindowOpen(e *serviceEntry, mod *mods.Mod, page *mygo.Page, req mygo.WindowOpenRequest, currentURL string, authChain bool, allowModHosts bool) *mygo.WindowOptions {
+func (r *serviceRuntime) handleWindowOpen(e *serviceEntry, mod *mods.Mod, page *mygo.Page, req mygo.WindowOpenRequest, currentURL string, authChain bool, allowModHosts bool, markAuth func()) *mygo.WindowOptions {
 	spec := e.spec
 	action := decideNavigation(spec, mod, navigationRequest{
 		URL:              req.URL,
@@ -447,10 +458,8 @@ func (r *serviceRuntime) handleWindowOpen(e *serviceEntry, mod *mods.Mod, page *
 		return r.popupWindowOptions(e, w, h)
 	case navLoadInPage:
 		target := req.URL
-		if isAuthURL(target) {
-			r.mu.Lock()
-			e.authChain = true
-			r.mu.Unlock()
+		if isAuthURL(target) && markAuth != nil {
+			markAuth()
 		}
 		r.deps.RunOnMain(func() {
 			if err := page.LoadURL(target); err != nil {
@@ -504,7 +513,9 @@ func (r *serviceRuntime) AttachPopup(w *mygo.Window) {
 	currentURL := pc.url
 	authChain := pc.authChain || isAuthURL(currentURL)
 	page.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-		return r.handleWindowOpen(pc.entry, pc.mod, page, req, currentURL, authChain, true)
+		return r.handleWindowOpen(pc.entry, pc.mod, page, req, currentURL, authChain, true, func() {
+			authChain = true
+		})
 	})
 	page.OnWillNavigate(func(ev *mygo.NavigateEvent) {
 		if isAuthURL(ev.URL) {
@@ -515,9 +526,12 @@ func (r *serviceRuntime) AttachPopup(w *mygo.Window) {
 	page.OnDidNavigate(func(u string) {
 		prev := currentURL
 		currentURL = u
-		if pc.entry.spec.InAppAllowed(u) {
+		switch {
+		case pc.entry.spec.InAppAllowed(u):
 			authChain = false
-		} else if isAuthURL(u) || isAuthURL(prev) {
+		case !strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://"):
+			authChain = false
+		case isAuthURL(u) || isAuthURL(prev):
 			authChain = true
 		}
 	})
@@ -579,9 +593,17 @@ func (r *serviceRuntime) openExternal(target string) {
 	}
 	now := r.deps.Now()
 	r.mu.Lock()
+	for k, t := range r.lastExternal {
+		if now.Sub(t) >= time.Second {
+			delete(r.lastExternal, k)
+		}
+	}
 	if last, ok := r.lastExternal[target]; ok && now.Sub(last) < time.Second {
 		r.mu.Unlock()
 		return
+	}
+	if len(r.lastExternal) >= 512 {
+		r.lastExternal = make(map[string]time.Time)
 	}
 	r.lastExternal[target] = now
 	r.mu.Unlock()
@@ -692,6 +714,10 @@ var (
 	zoomNudgeActive = map[*mygo.WebView]bool{}
 )
 
+func zoomMatches(current, expected float64) bool {
+	return math.Abs(current-expected) <= 1e-6
+}
+
 func syncHiddenWebViewResize(wv *mygo.WebView) {
 	if runtime.GOOS != "linux" || wv == nil || wv.IsDestroyed() {
 		return
@@ -728,7 +754,7 @@ func syncHiddenWebViewResize(wv *mygo.WebView) {
 			time.AfterFunc(30*time.Millisecond, func() {
 				mygo.RunOnMain(func() {
 					defer finish()
-					if !wv.IsDestroyed() && page.ZoomFactor() == nudged {
+					if !wv.IsDestroyed() && zoomMatches(page.ZoomFactor(), nudged) {
 						page.SetZoomFactor(base)
 					}
 				})
@@ -962,10 +988,23 @@ func (r *serviceRuntime) StopIdleTimer() {
 }
 
 func (r *serviceRuntime) checkIdleDue(now time.Time) {
+	r.mu.Lock()
+	stopped := r.idleStopped
+	r.mu.Unlock()
+	if stopped {
+		return
+	}
 	for _, e := range r.IdleSuspendCandidates(now, r.deps.IdleSuspendMins()) {
 		entry := e
 		view := r.View(entry)
-		if view == nil || view.Page() == nil || !r.beginSuspend(entry) {
+		if view == nil || !r.beginSuspend(entry) {
+			continue
+		}
+		if view.Page() == nil {
+			r.mu.Lock()
+			entry.suspendFailed = true
+			r.mu.Unlock()
+			r.endSuspend(entry)
 			continue
 		}
 		view.Page().Suspend(func(err error) {
@@ -973,15 +1012,15 @@ func (r *serviceRuntime) checkIdleDue(now time.Time) {
 				r.endSuspend(entry)
 				r.scheduleIdle()
 			}
+			if r.View(entry) != view {
+				finish()
+				return
+			}
 			if err != nil {
 				r.mu.Lock()
 				entry.suspendFailed = true
 				r.mu.Unlock()
 				log.Printf("service=%s event=idle_suspend_failed err=%v", entry.spec.ID, err)
-				finish()
-				return
-			}
-			if r.View(entry) != view {
 				finish()
 				return
 			}

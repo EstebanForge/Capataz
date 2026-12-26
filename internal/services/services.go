@@ -80,6 +80,9 @@ func (s Spec) OriginAllowed(rawURL string) bool {
 	if u.Scheme != "https" {
 		return false
 	}
+	if effectiveHostPort(u) != host+":443" {
+		return false
+	}
 	for _, h := range s.InAppHosts {
 		h = strings.ToLower(strings.TrimSpace(h))
 		if h == host {

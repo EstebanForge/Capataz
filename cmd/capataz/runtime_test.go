@@ -130,6 +130,18 @@ func TestPermissionGranted(t *testing.T) {
 	if permissionGranted(insecure, "http://192.168.1.10:8065", []mygo.Permission{mygo.PermissionCamera}) {
 		t.Fatal("camera must not be granted to a plain HTTP LAN origin")
 	}
+	if permissionGranted(spec, "https://mail.example.com", []mygo.Permission{mygo.PermissionCamera, mygo.PermissionGeolocation}) {
+		t.Fatal("compound request containing geolocation must be denied")
+	}
+	if !permissionGranted(spec, "https://mail.example.com", []mygo.Permission{mygo.PermissionCamera, mygo.PermissionMicrophone}) {
+		t.Fatal("camera and microphone should both be granted")
+	}
+	if permissionGranted(spec, "https://accounts.example.com:8443", []mygo.Permission{mygo.PermissionCamera}) {
+		t.Fatal("non-default port on an in-app host must not be granted")
+	}
+	if permissionGranted(spec, "https://mail.example.com", nil) {
+		t.Fatal("empty permission request must be denied")
+	}
 }
 
 func TestRuntimeLoadingKeyedByEntry(t *testing.T) {
@@ -363,20 +375,86 @@ func TestIdleCandidatesSkipPendingAndFailed(t *testing.T) {
 }
 
 func TestStopIdleTimerBlocksReschedule(t *testing.T) {
-	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{
+	rt := newServiceRuntime([]services.Spec{
+		{ID: "a", Name: "A", URL: "https://a.example.com/"},
+		{ID: "b", Name: "B", URL: "https://b.example.com/"},
+	}, runtimeDeps{
 		IdleSuspendMins: func() int { return 30 },
 	})
-	entry := rt.ByID("a")
-	rt.setView(entry, fakeServiceView{})
-	entry.applyLifecycle(eventWebViewCreated)
+	background := rt.ByID("b")
+	rt.setView(background, fakeServiceView{})
+	background.applyLifecycle(eventWebViewCreated)
+	rt.TouchActivity(background, time.Now())
+	rt.RescheduleIdle()
+	rt.mu.Lock()
+	armed := rt.idleTimer
+	rt.mu.Unlock()
+	if armed == nil {
+		t.Fatal("idle timer did not arm for background service")
+	}
 	rt.StopIdleTimer()
-	rt.TouchActivity(entry, time.Now().Add(-time.Hour))
+	rt.mu.Lock()
+	stopped := rt.idleTimer
+	rt.mu.Unlock()
+	if stopped != nil {
+		t.Fatal("idle timer still armed after StopIdleTimer")
+	}
+	rt.TouchActivity(background, time.Now().Add(-time.Hour))
 	rt.RescheduleIdle()
 	rt.mu.Lock()
 	timer := rt.idleTimer
 	rt.mu.Unlock()
 	if timer != nil {
 		t.Fatal("idle timer armed after StopIdleTimer")
+	}
+}
+
+func TestZoomMatchesTolerance(t *testing.T) {
+	base := 1.25
+	nudged := base * 1.001
+	if !zoomMatches(nudged, nudged) {
+		t.Fatal("identical zoom should match")
+	}
+	if zoomMatches(base*1.002, nudged) {
+		t.Fatal("different zoom should not match")
+	}
+}
+
+func TestOpenExternalDedupesAndPrunes(t *testing.T) {
+	var mu sync.Mutex
+	var opened []string
+	now := time.Unix(2000, 0)
+	rt := newServiceRuntime(nil, runtimeDeps{
+		Now:          func() time.Time { return now },
+		OpenExternal: func(u string) { mu.Lock(); opened = append(opened, u); mu.Unlock() },
+	})
+	rt.openExternal("https://a.example/")
+	rt.openExternal("https://a.example/")
+	deadline := time.Now().Add(time.Second)
+	for {
+		mu.Lock()
+		n := len(opened)
+		mu.Unlock()
+		if n > 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	first := len(opened)
+	mu.Unlock()
+	if first != 1 {
+		t.Fatalf("opened = %d, want 1 deduped open", first)
+	}
+	now = now.Add(2 * time.Second)
+	rt.openExternal("https://b.example/")
+	rt.mu.Lock()
+	_, keptOld := rt.lastExternal["https://a.example/"]
+	_, keptNew := rt.lastExternal["https://b.example/"]
+	rt.mu.Unlock()
+	if keptOld || !keptNew {
+		t.Fatalf("prune state old=%v new=%v", keptOld, keptNew)
 	}
 }
 
@@ -394,5 +472,34 @@ func TestDecideNavigationAuthChainSameOrigin(t *testing.T) {
 	req.URL = "https://other.example/"
 	if got := decideNavigation(spec, nil, req); got != navOpenExternal {
 		t.Fatalf("unrelated auth chain navigation = %s, want open_external", got)
+	}
+}
+
+func TestCheckIdleDueMarksPageNilFailed(t *testing.T) {
+	rt := newServiceRuntime([]services.Spec{
+		{ID: "a", Name: "A", URL: "https://a.example.com/"},
+		{ID: "b", Name: "B", URL: "https://b.example.com/"},
+	}, runtimeDeps{
+		IdleSuspendMins: func() int { return 30 },
+		RunOnMain:       func(fn func()) { fn() },
+	})
+	background := rt.ByID("b")
+	rt.setView(background, fakeServiceView{})
+	background.applyLifecycle(eventWebViewCreated)
+	rt.TouchActivity(background, time.Now().Add(-time.Hour))
+	rt.RescheduleIdle()
+	deadline := time.Now().Add(time.Second)
+	for {
+		rt.mu.Lock()
+		failed := background.suspendFailed
+		timer := rt.idleTimer
+		rt.mu.Unlock()
+		if failed && timer == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle check did not settle: failed=%v timer=%v", failed, timer != nil)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

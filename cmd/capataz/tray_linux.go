@@ -11,7 +11,7 @@ import (
 
 func watchTrayHost(ctx context.Context, update func(trayHostState)) {
 	update(trayHostUnknown)
-	conn, err := dbus.ConnectSessionBus()
+	conn, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
 	if err != nil {
 		update(trayHostAbsent)
 		return
@@ -27,31 +27,61 @@ func watchTrayHost(ctx context.Context, update func(trayHostState)) {
 		}
 	}()
 
-	if err := conn.AddMatchSignal(
-		dbus.WithMatchInterface("org.freedesktop.DBus"),
-		dbus.WithMatchMember("NameOwnerChanged"),
-		dbus.WithMatchArg(0, "org.kde.StatusNotifierWatcher"),
-	); err != nil {
-		update(probeTrayHost(ctx, conn))
-		return
+	matchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	matches := [][]dbus.MatchOption{
+		{
+			dbus.WithMatchInterface("org.freedesktop.DBus"),
+			dbus.WithMatchMember("NameOwnerChanged"),
+			dbus.WithMatchArg(0, "org.kde.StatusNotifierWatcher"),
+		},
+		{
+			dbus.WithMatchInterface("org.kde.StatusNotifierWatcher"),
+			dbus.WithMatchMember("StatusNotifierHostRegistered"),
+		},
+		{
+			dbus.WithMatchInterface("org.kde.StatusNotifierWatcher"),
+			dbus.WithMatchMember("StatusNotifierHostUnregistered"),
+		},
+		{
+			dbus.WithMatchInterface("org.freedesktop.DBus.Properties"),
+			dbus.WithMatchMember("PropertiesChanged"),
+			dbus.WithMatchArg(0, "org.kde.StatusNotifierWatcher"),
+		},
 	}
-	if err := conn.AddMatchSignal(
-		dbus.WithMatchInterface("org.kde.StatusNotifierWatcher"),
-	); err != nil {
-		update(probeTrayHost(ctx, conn))
-		return
+	for _, match := range matches {
+		if err := conn.AddMatchSignalContext(matchCtx, match...); err != nil {
+			update(trayHostAbsent)
+			return
+		}
 	}
 	signals := make(chan *dbus.Signal, 16)
 	conn.Signal(signals)
 	update(probeTrayHost(ctx, conn))
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case _, ok := <-signals:
 			if !ok {
+				if ctx.Err() == nil {
+					update(trayHostAbsent)
+				}
 				return
 			}
+			if timerC == nil {
+				timer = time.NewTimer(100 * time.Millisecond)
+				timerC = timer.C
+			}
+		case <-timerC:
+			timerC = nil
 			update(probeTrayHost(ctx, conn))
 		}
 	}

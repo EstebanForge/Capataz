@@ -499,6 +499,13 @@ func TestInAppAllowedHTTPOwnHost(t *testing.T) {
 	if !explicit.OriginAllowed("https://app.example.com/") {
 		t.Fatal("explicit default port should normalize for origin checks")
 	}
+	inapp := Spec{URL: "https://mail.example.com/", InAppHosts: []string{"accounts.example.com"}}
+	if !inapp.OriginAllowed("https://accounts.example.com/") {
+		t.Fatal("in-app host on default port should be allowed")
+	}
+	if inapp.OriginAllowed("https://accounts.example.com:8443/") {
+		t.Fatal("in-app host on non-default port must not be allowed")
+	}
 	if !explicit.InAppAllowed("https://app.example.com:8443/") {
 		t.Fatal("same hostname on another port should stay in app for navigation")
 	}

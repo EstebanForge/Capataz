@@ -1,5 +1,13 @@
 # Changelog
 
+## 20261226.1
+
+- Required every permission in compound requests to be allowed, rejected empty requests, and restricted in-app host permissions to default HTTPS port 443.
+- Tightened navigation and auth-chain rules: user gesture required for all popup and in-app `window.open` calls, plain HTTP excluded from auth chains, user-initiated unknown-host links from auth pages open externally, and cross-origin redirects reset the chain.
+- Hardened the Linux tray D-Bus watcher with a connect timeout, context-timeout signal matches, coalesced probes, disconnect and match-failure fail-closed handling, and narrower signal matching.
+- Fixed idle timer edge cases: stopped state, view replacement before error handling, nil-page failures, audio activity reset, zoom tolerance, and bounded external-open dedupe.
+- Expanded tests for permissions, auth chains, popup policy, idle timers, zoom tolerance, and external dedupe.
+
 ## 20261225.3
 
 - Ported from O'car Campos (@OcarCampos)'s `fix/linux-tray-links-shutdown` branch:

@@ -73,6 +73,16 @@ func effectiveURLPort(u *url.URL) string {
 	return ""
 }
 
+func nextAuthChain(current bool, prev, next string, inApp bool) bool {
+	if inApp || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(next)), "https://") {
+		return false
+	}
+	if isAuthURL(next) || isAuthURL(prev) {
+		return true
+	}
+	return current && sameOrigin(prev, next)
+}
+
 func isAuthURL(rawURL string) bool {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u.Scheme != "https" {
@@ -150,9 +160,6 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 			return navOpenPopup
 		}
 		if isAuthURL(req.URL) {
-			if !req.UserInitiated {
-				return navIgnore
-			}
 			if !req.CanOpenAuthPopup {
 				return navLoadInPage
 			}
@@ -161,7 +168,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 		if spec.InAppAllowed(req.URL) {
 			return navLoadInPage
 		}
-		if req.UserInitiated && isWebURL(req.URL) {
+		if isWebURL(req.URL) {
 			return navOpenExternal
 		}
 		return navIgnore

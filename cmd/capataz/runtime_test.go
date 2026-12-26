@@ -412,11 +412,30 @@ func TestStopIdleTimerBlocksReschedule(t *testing.T) {
 func TestZoomMatchesTolerance(t *testing.T) {
 	base := 1.25
 	nudged := base * 1.001
-	if !zoomMatches(nudged, nudged) {
-		t.Fatal("identical zoom should match")
+	rounded := (nudged * 1.75) / 1.75
+	if !zoomMatches(rounded, nudged) {
+		t.Fatalf("rounded zoom %.17g should match %.17g", rounded, nudged)
 	}
 	if zoomMatches(base*1.002, nudged) {
 		t.Fatal("different zoom should not match")
+	}
+}
+
+func TestNextAuthChain(t *testing.T) {
+	if !nextAuthChain(false, "https://login.microsoftonline.com/", "https://sso.corp.example/", false) {
+		t.Fatal("redirect from auth host should start chain")
+	}
+	if nextAuthChain(false, "https://login.microsoftonline.com/", "http://sso.corp.example/", false) {
+		t.Fatal("http target must not enter auth chain")
+	}
+	if !nextAuthChain(true, "https://sso.corp.example/a", "https://sso.corp.example/b", false) {
+		t.Fatal("same-origin navigation should preserve chain")
+	}
+	if nextAuthChain(true, "https://sso.corp.example/a", "https://other.example/", false) {
+		t.Fatal("cross-origin redirect should clear chain")
+	}
+	if nextAuthChain(true, "https://sso.corp.example/a", "https://app.example/", true) {
+		t.Fatal("service origin should clear chain")
 	}
 }
 

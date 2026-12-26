@@ -6,7 +6,6 @@ import (
 	"math"
 	neturl "net/url"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -367,14 +366,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		prev := e.url.Peek()
 		e.url.Set(u)
 		r.mu.Lock()
-		switch {
-		case e.spec.InAppAllowed(u):
-			e.authChain = false
-		case !strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://"):
-			e.authChain = false
-		case isAuthURL(u) || isAuthURL(prev):
-			e.authChain = true
-		}
+		e.authChain = nextAuthChain(e.authChain, prev, u, e.spec.InAppAllowed(u))
 		r.mu.Unlock()
 		if r.deps.OnNavigated != nil {
 			r.deps.OnNavigated()
@@ -526,14 +518,7 @@ func (r *serviceRuntime) AttachPopup(w *mygo.Window) {
 	page.OnDidNavigate(func(u string) {
 		prev := currentURL
 		currentURL = u
-		switch {
-		case pc.entry.spec.InAppAllowed(u):
-			authChain = false
-		case !strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://"):
-			authChain = false
-		case isAuthURL(u) || isAuthURL(prev):
-			authChain = true
-		}
+		authChain = nextAuthChain(authChain, prev, u, pc.entry.spec.InAppAllowed(u))
 	})
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
 		grant := permissionGranted(pc.entry.spec, req.Origin, req.Permissions)

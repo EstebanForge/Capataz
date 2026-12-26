@@ -9,23 +9,48 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+func connectSessionBus(ctx context.Context, timeout time.Duration) (*dbus.Conn, error) {
+	type result struct {
+		conn *dbus.Conn
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		conn, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+		ch <- result{conn: conn, err: err}
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.conn, r.err
+	case <-ctx.Done():
+		go func() {
+			r := <-ch
+			if r.conn != nil {
+				_ = r.conn.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	case <-timer.C:
+		go func() {
+			r := <-ch
+			if r.conn != nil {
+				_ = r.conn.Close()
+			}
+		}()
+		return nil, context.DeadlineExceeded
+	}
+}
+
 func watchTrayHost(ctx context.Context, update func(trayHostState)) {
 	update(trayHostUnknown)
-	conn, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+	conn, err := connectSessionBus(ctx, 2*time.Second)
 	if err != nil {
 		update(trayHostAbsent)
 		return
 	}
 	defer conn.Close()
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = conn.Close()
-		case <-done:
-		}
-	}()
 
 	matchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

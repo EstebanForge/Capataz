@@ -880,7 +880,7 @@ func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
 			r.TouchActivity(e, r.deps.Now())
 			r.deps.Status("Resumed " + e.spec.Name)
 			log.Printf("service=%s event=resumed", e.spec.ID)
-		} else {
+		} else if e.lifecycle.State() == serviceWaitingAdBlock {
 			r.deps.Status("Resuming " + e.spec.Name)
 		}
 		r.scheduleIdle()
@@ -1173,6 +1173,11 @@ func (r *serviceRuntime) checkIdleDue(now time.Time) {
 			}
 			if err != nil {
 				if errors.Is(err, errors.ErrUnsupported) {
+					if r.activeID.Peek() == entry.spec.ID {
+						view.Page().Resume()
+						finish()
+						return
+					}
 					r.endSuspend(entry)
 					if r.hibernate(entry, view) {
 						log.Printf("service=%s event=idle_hibernated", entry.spec.ID)

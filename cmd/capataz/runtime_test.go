@@ -642,3 +642,25 @@ func TestUpdateSpecDisablingHibernatedServiceClearsState(t *testing.T) {
 		t.Fatal("session state retained after disabling hibernated service")
 	}
 }
+
+func TestToggleSuspendResumePreservesLoadErrorStatus(t *testing.T) {
+	var statuses []string
+	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://{{missing}}.example/"}}, runtimeDeps{
+		Views:  &fakeViewFactory{},
+		Status: func(msg string) { statuses = append(statuses, msg) },
+	})
+	entry := rt.ByID("a")
+	entry.applyLifecycle(eventWebViewCreated)
+	entry.applyLifecycle(eventServiceSuspended)
+	rt.ToggleSuspend(entry)
+	if len(statuses) == 0 {
+		t.Fatal("no status set")
+	}
+	last := statuses[len(statuses)-1]
+	if strings.HasPrefix(last, "Resuming ") {
+		t.Fatalf("load error status was overwritten: %q", last)
+	}
+	if !strings.Contains(last, "needs service options") {
+		t.Fatalf("last status = %q, want missing options error", last)
+	}
+}

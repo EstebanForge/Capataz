@@ -33,6 +33,7 @@ var (
 	gVariantGetTypeString          func(v trayPtr) trayPtr
 	gVariantUnref                  func(v trayPtr)
 	gSignalConnectData             func(instance trayPtr, signal *byte, handler, data, destroy trayPtr, flags int32) uint64
+	gSignalHandlerDisconnect       func(instance trayPtr, id uint64)
 	gObjectUnref                   func(obj trayPtr)
 	gErrorFree                     func(e trayPtr)
 )
@@ -102,6 +103,7 @@ func initTrayHost() error {
 			{glib, &gErrorFree, "g_error_free"},
 			{gobject, &gObjectUnref, "g_object_unref"},
 			{gobject, &gSignalConnectData, "g_signal_connect_data"},
+			{gobject, &gSignalHandlerDisconnect, "g_signal_handler_disconnect"},
 		}
 		for _, b := range bindings {
 			if err := bindTrayFunc(b.lib, b.fn, b.nm); err != nil {
@@ -297,7 +299,10 @@ func watchTrayHost(ctx context.Context, update func(trayHostState)) {
 		return
 	}
 	defer gObjectUnref(conn)
-	gSignalConnectData(conn, trayCStr("closed"), trayClosedCB, 0, 0, 0)
+	closedID := gSignalConnectData(conn, trayCStr("closed"), trayClosedCB, 0, 0, 0)
+	if closedID != 0 {
+		defer gSignalHandlerDisconnect(conn, closedID)
+	}
 	signals := make(chan struct{}, 1)
 	trayWatchMu.Lock()
 	trayWatchCh = signals

@@ -340,3 +340,36 @@ func TestRuntimeParallelChunksCompileAll(t *testing.T) {
 		t.Fatalf("compiler calls = %d, want 3", calls)
 	}
 }
+
+func TestRuntimeParallelChunksPruneBadChunk(t *testing.T) {
+	dir := t.TempDir()
+	statusCh := make(chan []ListStatus, 1)
+	prepare := func(ctx context.Context, dir string, sources []Source) ([]CompiledList, error) {
+		return []CompiledList{{ID: "easylist", Name: "EasyList", Rules: []string{
+			`[{"ok":1}]`,
+			`[{"bad":2},{"good":3}]`,
+			`[{"ok":4}]`,
+		}}}, nil
+	}
+	compiler := &fakeCompiler{reject: `"bad"`}
+	r := NewRuntime(RuntimeOptions{
+		Compiler: compiler,
+		Sources:  []Source{{ID: "easylist", Name: "EasyList"}},
+		Dir:      dir,
+		Prepare:  prepare,
+		Run:      func(fn func()) { fn() },
+	})
+	r.Reload(true, nil, ReloadCallbacks{OnStatus: func(s []ListStatus) { statusCh <- s }})
+	select {
+	case <-statusCh:
+	case <-time.After(time.Second):
+		t.Fatal("parallel prune did not publish status")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "easylist-1.json"))
+	if err != nil {
+		t.Fatalf("pruned chunk not saved: %v", err)
+	}
+	if !strings.Contains(string(data), `"good"`) || strings.Contains(string(data), `"bad"`) {
+		t.Fatalf("saved chunk = %s, want good rule only", data)
+	}
+}

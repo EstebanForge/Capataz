@@ -1,5 +1,14 @@
 # Changelog
 
+## 20261227.1
+
+- Preload only the active Service at startup, dedupe modifier-key IPC, and skip the modifier preload on macOS.
+- Added a warm-start adblock cache fast path with raw size and mtime validation, early chunk string release, a lower-allocation converter, and bounded parallel chunk compilation.
+- Added real idle hibernation on Linux and macOS using `Page.SessionState()` plus WebView unload and restore; kept Windows page suspension with hibernation fallback.
+- Replaced `godbus` with a purego GIO shared session-bus watcher for Linux tray host detection, including closed-connection handling, signal subscriptions, timeouts, and canceled-probe guards.
+- Optimized icon loading and drop shadow rendering, cached global mods, mod stores, origins, and quick slots, skipped unchanged adblock-exempt reloads, byte-parsed `/proc` RSS, and stripped local builds with production tags.
+- Added logo assets and documented Linux/macOS hibernation behavior.
+
 ## 20261226.1
 
 - Required every permission in compound requests to be allowed, rejected empty requests, and restricted in-app host permissions to default HTTPS port 443.

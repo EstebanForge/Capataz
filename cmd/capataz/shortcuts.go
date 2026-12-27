@@ -73,7 +73,7 @@ func (a *capatazApp) quickIndex(e *serviceEntry) int {
 	if e == nil {
 		return 0
 	}
-	return e.quickSlot
+	return e.quick.Get()
 }
 
 func quickLabel(n int) string {

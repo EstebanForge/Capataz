@@ -510,3 +510,17 @@ func TestInAppAllowedHTTPOwnHost(t *testing.T) {
 		t.Fatal("same hostname on another port should stay in app for navigation")
 	}
 }
+
+func TestSpecMethodsReflectMutations(t *testing.T) {
+	spec := Spec{URL: "https://old.example/"}
+	if !spec.InAppAllowed("https://old.example/") {
+		t.Fatal("old origin should be allowed")
+	}
+	spec.URL = "https://new.example/"
+	if spec.InAppAllowed("https://old.example/") {
+		t.Fatal("old origin should not stay cached after mutation")
+	}
+	if !spec.InAppAllowed("https://new.example/") {
+		t.Fatal("new origin should be allowed")
+	}
+}

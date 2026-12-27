@@ -362,8 +362,9 @@ func (ps *panelState) secretInput(serviceID, name string) *ui.Signal[string] {
 
 func (a *capatazApp) openServices() {
 	a.syncTrayProbe()
+	a.resetModCaches()
 	for _, e := range a.runtime.Snapshot() {
-		if e.spec.Disabled && e.icon.Get() == nil {
+		if e.spec.Disabled && e.icon.Peek() == nil {
 			a.startLoadIcon(e)
 		}
 	}
@@ -379,6 +380,7 @@ func (a *capatazApp) openSettings() {
 	if runtime.GOOS == "linux" {
 		a.startTrayProbe()
 	}
+	a.resetModCaches()
 	a.panels.settings.Load(a.appCfg)
 	a.panelMode.Set(panelSettings)
 	a.status.Set("Settings")
@@ -440,7 +442,7 @@ func (a *capatazApp) saveSelectedService() {
 	}
 	a.refreshMenuLabels()
 	a.status.Set("Saved " + nextSpec.Name + " to services.json")
-	if !nextSpec.Disabled && e.icon.Get() == nil {
+	if !nextSpec.Disabled && e.icon.Peek() == nil {
 		a.startLoadIcon(e)
 	}
 	a.catalog.Apply(eff, a.applyAdblockChange)
@@ -534,6 +536,7 @@ func (a *capatazApp) panelHeader(title string, right func()) {
 		return s.Padding(8, rightPad, 8, 12)
 	})).Children(func() {
 		ui.ButtonBase().Style(toolBtnSt).OnClick(func() {
+			a.syncTrayProbe()
 			a.panelMode.Set(panelService)
 		}).Children(func() {
 			ui.Icon(backSVG).Style(s.Width(14), s.Height(14))

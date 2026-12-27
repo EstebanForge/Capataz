@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -278,5 +279,50 @@ func TestManagerWarmCacheDoesNotRewriteMeta(t *testing.T) {
 	}
 	if !before.ModTime().Equal(after.ModTime()) {
 		t.Fatalf("warm cache rewrote meta: before=%v after=%v", before.ModTime(), after.ModTime())
+	}
+}
+
+func TestManagerWarmCacheDetectsRawEditOn304(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("If-None-Match") == `"v1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		_, _ = w.Write([]byte("||oldads.example^\n"))
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	m := &Manager{
+		Dir:     t.TempDir(),
+		Client:  srv.Client(),
+		Sources: []Source{{ID: "test", Name: "Test", URL: srv.URL}},
+		Now:     func() time.Time { return now },
+	}
+	lists, err := m.Prepare(context.Background())
+	if err != nil || len(lists) != 1 {
+		t.Fatalf("first Prepare = (%+v, %v)", lists, err)
+	}
+	rawPath := filepath.Join(m.Dir, "test.txt")
+	if err := os.WriteFile(rawPath, []byte("||newads.example^\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := now.Add(2 * time.Hour)
+	if err := os.Chtimes(rawPath, future, future); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(10 * 24 * time.Hour)
+	lists, err = m.Prepare(context.Background())
+	if err != nil || len(lists) != 1 {
+		t.Fatalf("second Prepare = (%+v, %v)", lists, err)
+	}
+	joined := strings.Join(lists[0].Rules, "\n")
+	if !strings.Contains(joined, "newads") {
+		t.Fatalf("raw edit was not reconverted on 304: %s", joined)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("hits = %d, want 2", hits.Load())
 	}
 }

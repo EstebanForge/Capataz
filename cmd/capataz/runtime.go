@@ -142,7 +142,6 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 	}
 	entries := make([]*serviceEntry, 0, len(specs))
 	for _, spec := range specs {
-		spec.CacheOrigins()
 		entries = append(entries, rt.Add(spec))
 	}
 	rt.entries = entries
@@ -191,7 +190,7 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 		return
 	}
 	e.spec = spec
-	e.spec.CacheOrigins()
+	e.origin = services.NewOriginMatcher(spec)
 	e.name.Set(spec.Name)
 	e.disabled.Set(spec.Disabled)
 	r.recomputeQuickSlots()
@@ -200,23 +199,34 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 
 func (r *serviceRuntime) recomputeQuickSlots() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	entries := append([]*serviceEntry(nil), r.entries...)
+	r.mu.Unlock()
 	n := 0
-	for _, e := range r.entries {
+	for _, e := range entries {
 		if e == nil {
 			continue
 		}
-		if e.spec.Disabled {
-			e.quickSlot = 0
-			continue
+		slot := 0
+		if !e.spec.Disabled {
+			n++
+			if n <= 10 {
+				slot = n
+			}
 		}
-		n++
-		if n <= 10 {
-			e.quickSlot = n
-		} else {
-			e.quickSlot = 0
+		if e.quick != nil {
+			e.quick.Set(slot)
 		}
 	}
+}
+
+func (e *serviceEntry) originMatcher() *services.OriginMatcher {
+	if e == nil {
+		return nil
+	}
+	if e.origin != nil {
+		return e.origin
+	}
+	return services.NewOriginMatcher(e.spec)
 }
 
 func (r *serviceRuntime) NativeView(e *serviceEntry) ui.NativeWebView {
@@ -374,7 +384,7 @@ func (r *serviceRuntime) wirePage(e *serviceEntry, page *mygo.Page, mod *mods.Mo
 		r.handleWillNavigate(e, mod, ev, e.url.Peek(), authChain, false)
 	})
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		grant := permissionGranted(e.spec, req.Origin, req.Permissions)
+		grant := permissionGrantedWith(e.originMatcher(), req.Origin, req.Permissions)
 		log.Printf("service=%s event=permission origin=%s kinds=%v granted=%v", e.spec.ID, req.Origin, req.Permissions, grant)
 		r.deps.Status(fmt.Sprintf("%s permission %v from %s: %v", e.spec.Name, req.Permissions, req.Origin, grant))
 		return grant
@@ -440,7 +450,11 @@ func securePermissionOrigin(rawURL string) bool {
 }
 
 func permissionGranted(spec services.Spec, origin string, perms []mygo.Permission) bool {
-	if len(perms) == 0 || !spec.OriginAllowed(origin) || !securePermissionOrigin(origin) {
+	return permissionGrantedWith(services.NewOriginMatcher(spec), origin, perms)
+}
+
+func permissionGrantedWith(matcher *services.OriginMatcher, origin string, perms []mygo.Permission) bool {
+	if len(perms) == 0 || matcher == nil || !matcher.OriginAllowed(origin) || !securePermissionOrigin(origin) {
 		return false
 	}
 	for _, perm := range perms {
@@ -463,6 +477,7 @@ func (r *serviceRuntime) handleWindowOpen(e *serviceEntry, mod *mods.Mod, page *
 		CanOpenAuthPopup: runtime.GOOS != "linux",
 		AuthChain:        authChain,
 		AllowModHosts:    allowModHosts,
+		Matcher:          e.originMatcher(),
 	})
 	switch action {
 	case navOpenPopup:
@@ -550,7 +565,7 @@ func (r *serviceRuntime) AttachPopup(w *mygo.Window) {
 		authChain = nextAuthChain(authChain, prev, u, pc.entry.spec.InAppAllowed(u))
 	})
 	page.SetPermissionHandler(func(req mygo.PermissionRequest) bool {
-		grant := permissionGranted(pc.entry.spec, req.Origin, req.Permissions)
+		grant := permissionGrantedWith(pc.entry.originMatcher(), req.Origin, req.Permissions)
 		log.Printf("service=%s event=permission source=popup origin=%s kinds=%v granted=%v", pc.entry.spec.ID, req.Origin, req.Permissions, grant)
 		return grant
 	})
@@ -593,6 +608,7 @@ func (r *serviceRuntime) handleWillNavigate(e *serviceEntry, mod *mods.Mod, ev *
 		UserInitiated: ev.UserInitiated,
 		AuthChain:     authChain,
 		AllowModHosts: allowModHosts,
+		Matcher:       e.originMatcher(),
 	}) != navOpenExternal {
 		return
 	}
@@ -1069,9 +1085,9 @@ func (r *serviceRuntime) ReloadLoaded() {
 }
 
 func (r *serviceRuntime) Add(spec services.Spec) *serviceEntry {
-	spec.CacheOrigins()
 	entry := &serviceEntry{
 		spec:      spec,
+		origin:    services.NewOriginMatcher(spec),
 		session:   mygo.NewSession(spec.SessionName()),
 		icon:      ui.NewSignal[ui.ImageSource](nil),
 		title:     ui.NewSignal(spec.Name),
@@ -1085,6 +1101,7 @@ func (r *serviceRuntime) Add(spec services.Spec) *serviceEntry {
 		audible:   ui.NewSignal(false),
 		pid:       ui.NewSignal(0),
 		rssKB:     ui.NewSignal(int64(0)),
+		quick:     ui.NewSignal(0),
 	}
 	r.mu.Lock()
 	r.byID[spec.ID] = entry

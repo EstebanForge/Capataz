@@ -42,7 +42,8 @@ type serviceEntry struct {
 	rssKB          *ui.Signal[int64]
 	lastActiveAt   time.Time
 	layoutGen      uint64
-	quickSlot      int
+	quick          *ui.Signal[int]
+	origin         *services.OriginMatcher
 	iconLoading    bool
 	adblockOn      bool
 	suspendPending bool
@@ -120,7 +121,6 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 			}
 			return app.bridge
 		},
-		LoadMod:         app.loadMod,
 		GlobalPreload:   app.buildGlobalModsPreload,
 		Status:          func(msg string) { app.status.Set(msg) },
 		RunOnMain:       mygo.RunOnMain,
@@ -280,18 +280,20 @@ func (a *capatazApp) aboutDialog() {
 
 func (a *capatazApp) loadMod(serviceID string) (*mods.Mod, error) {
 	a.modCacheMu.Lock()
-	if entry, ok := a.modCache[serviceID]; ok {
+	if entry, ok := a.modCache[serviceID]; ok && entry.mod != nil && entry.err == nil {
 		a.modCacheMu.Unlock()
-		return entry.mod, entry.err
+		return entry.mod, nil
 	}
 	a.modCacheMu.Unlock()
 	m, err := mods.LoadForService(serviceID)
-	a.modCacheMu.Lock()
-	if a.modCache == nil {
-		a.modCache = make(map[string]modCacheEntry)
+	if err == nil && m != nil {
+		a.modCacheMu.Lock()
+		if a.modCache == nil {
+			a.modCache = make(map[string]modCacheEntry)
+		}
+		a.modCache[serviceID] = modCacheEntry{mod: m}
+		a.modCacheMu.Unlock()
 	}
-	a.modCache[serviceID] = modCacheEntry{mod: m, err: err}
-	a.modCacheMu.Unlock()
 	return m, err
 }
 

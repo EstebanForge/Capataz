@@ -57,6 +57,9 @@ func (a *capatazApp) stopTrayProbe() {
 		a.trayProbeCancel()
 		a.trayProbeCancel = nil
 	}
+	if a.trayHost != nil {
+		a.trayHost.Set(trayHostUnknown)
+	}
 }
 
 func (a *capatazApp) syncTrayProbe() {

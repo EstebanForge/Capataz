@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -531,19 +533,59 @@ func TestQuickSlotsTrackRailOrderAndDisabled(t *testing.T) {
 		{ID: "c", Name: "C", URL: "https://c.example.com/"},
 	}, runtimeDeps{})
 	a, b, c := rt.ByID("a"), rt.ByID("b"), rt.ByID("c")
-	if a.quickSlot != 1 || b.quickSlot != 2 || c.quickSlot != 3 {
-		t.Fatalf("initial slots = %d,%d,%d", a.quickSlot, b.quickSlot, c.quickSlot)
+	if a.quick.Peek() != 1 || b.quick.Peek() != 2 || c.quick.Peek() != 3 {
+		t.Fatalf("initial slots = %d,%d,%d", a.quick.Peek(), b.quick.Peek(), c.quick.Peek())
 	}
 	next := b.spec
 	next.Disabled = true
 	rt.UpdateSpec(b, next)
-	if a.quickSlot != 1 || b.quickSlot != 0 || c.quickSlot != 2 {
-		t.Fatalf("slots after disable = %d,%d,%d", a.quickSlot, b.quickSlot, c.quickSlot)
+	if a.quick.Peek() != 1 || b.quick.Peek() != 0 || c.quick.Peek() != 2 {
+		t.Fatalf("slots after disable = %d,%d,%d", a.quick.Peek(), b.quick.Peek(), c.quick.Peek())
 	}
 }
 
 func TestQuickSwitchPreloadDedupesModifierState(t *testing.T) {
 	if !strings.Contains(quickSwitchPreload, "if (held === last) return;") {
 		t.Fatal("quickSwitchPreload does not dedupe modifier state")
+	}
+}
+
+func TestModCacheAndRuntimeFreshTokens(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "alpha", Name: "Alpha", URL: "https://alpha.example.com/"})
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	modDir := filepath.Join(cfgDir, "Capataz", "mods", "alpha")
+	if err := os.MkdirAll(modDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"id":"alpha","name":"Alpha Mod","version":"0.1.0","hosts":["api.example"]}`
+	if err := os.WriteFile(filepath.Join(modDir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first, err := app.loadMod("alpha")
+	if err != nil || first == nil {
+		t.Fatalf("loadMod = (%v, %v)", first, err)
+	}
+	second, err := app.loadMod("alpha")
+	if err != nil || second != first {
+		t.Fatalf("panel mod cache did not reuse pointer: (%p, %p, %v)", first, second, err)
+	}
+	fresh1, err := app.runtime.deps.LoadMod("alpha")
+	if err != nil || fresh1 == nil {
+		t.Fatalf("runtime LoadMod = (%v, %v)", fresh1, err)
+	}
+	fresh2, err := app.runtime.deps.LoadMod("alpha")
+	if err != nil || fresh2 == nil {
+		t.Fatalf("runtime LoadMod second = (%v, %v)", fresh2, err)
+	}
+	if fresh1.Token() == fresh2.Token() {
+		t.Fatal("runtime mod reload reused the cached token")
+	}
+	app.resetModCaches()
+	third, err := app.loadMod("alpha")
+	if err != nil || third == first {
+		t.Fatalf("resetModCaches did not clear panel cache: (%p, %p, %v)", third, first, err)
 	}
 }

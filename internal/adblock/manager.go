@@ -147,10 +147,6 @@ func (m *Manager) prepareSource(ctx context.Context, src Source) (CompiledList, 
 		switch {
 		case err == nil && !fetched:
 			md.FetchedAt = now
-			if statErr == nil {
-				md.RawSize = rawInfo.Size()
-				md.RawModTime = rawInfo.ModTime().UnixNano()
-			}
 			_ = writeMeta(metaPath, md)
 		case err == nil:
 			if list, ok := m.compileAndStore(src, body, etag, lastMod, md, rawPath, metaPath); ok {

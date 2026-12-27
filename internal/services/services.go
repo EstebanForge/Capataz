@@ -22,35 +22,29 @@ type Spec struct {
 	ModDisabled bool
 	// AdBlock overrides the app ad blocking setting when non-nil.
 	AdBlock *bool
-
-	matcher *originMatcher
 }
 
-type originMatcher struct {
+// EffectiveAdBlock reports whether ad blocking applies to this service.
+func (s Spec) EffectiveAdBlock(global bool) bool {
+	if s.AdBlock != nil {
+		return *s.AdBlock
+	}
+	return global
+}
+
+// OriginMatcher precomputes the resolved origin and normalized in-app hosts
+// for a Spec. Keep it with the owner (for example a serviceEntry) rather than
+// inside Spec, whose fields can be copied and mutated by value.
+type OriginMatcher struct {
 	scheme    string
 	host      string
 	hostPort  string
 	inAppHost []string
 }
 
-// CacheOrigins precomputes the resolved origin and normalized in-app hosts
-// so navigation and permission checks avoid reparsing the template each time.
-func (s *Spec) CacheOrigins() {
-	if s == nil {
-		return
-	}
-	s.matcher = buildOriginMatcher(*s)
-}
-
-func (s Spec) originMatcher() *originMatcher {
-	if s.matcher != nil {
-		return s.matcher
-	}
-	return buildOriginMatcher(s)
-}
-
-func buildOriginMatcher(s Spec) *originMatcher {
-	m := &originMatcher{}
+// NewOriginMatcher builds an OriginMatcher from the current Spec values.
+func NewOriginMatcher(s Spec) *OriginMatcher {
+	m := &OriginMatcher{}
 	if svcURL, err := url.Parse(strings.TrimSpace(s.ResolvedURL())); err == nil {
 		m.scheme = strings.ToLower(svcURL.Scheme)
 		m.host = strings.ToLower(svcURL.Hostname())
@@ -65,7 +59,10 @@ func buildOriginMatcher(s Spec) *originMatcher {
 	return m
 }
 
-func (m *originMatcher) hostInApp(host string) bool {
+func (m *OriginMatcher) hostInApp(host string) bool {
+	if m == nil {
+		return false
+	}
 	for _, h := range m.inAppHost {
 		if h == host {
 			return true
@@ -77,17 +74,12 @@ func (m *originMatcher) hostInApp(host string) bool {
 	return false
 }
 
-// EffectiveAdBlock reports whether ad blocking applies to this service.
-func (s Spec) EffectiveAdBlock(global bool) bool {
-	if s.AdBlock != nil {
-		return *s.AdBlock
-	}
-	return global
-}
-
 // InAppAllowed reports whether rawURL should navigate inside this service's
 // webview instead of opening in the default OS browser.
-func (s Spec) InAppAllowed(rawURL string) bool {
+func (m *OriginMatcher) InAppAllowed(rawURL string) bool {
+	if m == nil {
+		return false
+	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return false
@@ -96,7 +88,6 @@ func (s Spec) InAppAllowed(rawURL string) bool {
 	if host == "" {
 		return false
 	}
-	m := s.originMatcher()
 	if m.host != "" && strings.EqualFold(m.host, host) {
 		if u.Scheme == m.scheme || (m.scheme == "http" && u.Scheme == "https") {
 			return true
@@ -110,7 +101,10 @@ func (s Spec) InAppAllowed(rawURL string) bool {
 
 // OriginAllowed reports whether rawURL is the Service's own origin (scheme,
 // host and effective port) or an explicitly configured HTTPS in-app host.
-func (s Spec) OriginAllowed(rawURL string) bool {
+func (m *OriginMatcher) OriginAllowed(rawURL string) bool {
+	if m == nil {
+		return false
+	}
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return false
@@ -119,7 +113,6 @@ func (s Spec) OriginAllowed(rawURL string) bool {
 	if host == "" {
 		return false
 	}
-	m := s.originMatcher()
 	if m.host != "" && u.Scheme == m.scheme && effectiveHostPort(u) == m.hostPort {
 		return true
 	}
@@ -130,6 +123,18 @@ func (s Spec) OriginAllowed(rawURL string) bool {
 		return false
 	}
 	return m.hostInApp(host)
+}
+
+// InAppAllowed reports whether rawURL should navigate inside this service's
+// webview instead of opening in the default OS browser.
+func (s Spec) InAppAllowed(rawURL string) bool {
+	return NewOriginMatcher(s).InAppAllowed(rawURL)
+}
+
+// OriginAllowed reports whether rawURL is the Service's own origin (scheme,
+// host and effective port) or an explicitly configured HTTPS in-app host.
+func (s Spec) OriginAllowed(rawURL string) bool {
+	return NewOriginMatcher(s).OriginAllowed(rawURL)
 }
 
 func effectiveHostPort(u *url.URL) string {

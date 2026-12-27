@@ -42,6 +42,14 @@ type navigationRequest struct {
 	CanOpenAuthPopup bool
 	AuthChain        bool
 	AllowModHosts    bool
+	Matcher          *services.OriginMatcher
+}
+
+func (r navigationRequest) inAppAllowed(spec services.Spec) bool {
+	if r.Matcher != nil {
+		return r.Matcher.InAppAllowed(r.URL)
+	}
+	return spec.InAppAllowed(r.URL)
 }
 
 func isWebURL(rawURL string) bool {
@@ -165,7 +173,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 			}
 			return navOpenPopup
 		}
-		if spec.InAppAllowed(req.URL) {
+		if req.inAppAllowed(spec) {
 			return navLoadInPage
 		}
 		if isWebURL(req.URL) {
@@ -179,7 +187,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 	if !isWebURL(req.URL) {
 		return navAllow
 	}
-	if spec.InAppAllowed(req.URL) || inAuthChain {
+	if req.inAppAllowed(spec) || inAuthChain {
 		return navAllow
 	}
 	return navOpenExternal

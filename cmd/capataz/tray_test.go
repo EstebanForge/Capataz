@@ -38,3 +38,12 @@ func TestTrayStateNeedsShow(t *testing.T) {
 		t.Fatal("visible window should not be shown again")
 	}
 }
+
+func TestStopTrayProbeResetsState(t *testing.T) {
+	app := newTestApp(t)
+	app.trayHost.Set(trayHostPresent)
+	app.stopTrayProbe()
+	if got := app.trayHost.Peek(); got != trayHostUnknown {
+		t.Fatalf("tray host after stop = %v, want unknown", got)
+	}
+}

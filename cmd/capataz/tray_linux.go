@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package main
 
@@ -22,6 +22,7 @@ var (
 	gDBusConnectionCallSync        func(conn trayPtr, name, path, iface, method *byte, params, replyType trayPtr, flags, timeout int32, cancellable trayPtr, gerr *trayPtr) trayPtr
 	gDBusConnectionSignalSubscribe func(conn trayPtr, sender, iface, member, path, arg0 *byte, flags int32, cb, data, free trayPtr) uint32
 	gDBusConnectionSignalUnsub     func(conn trayPtr, id uint32)
+	gDBusConnectionIsClosed        func(conn trayPtr) bool
 	gVariantNewString              func(s *byte) trayPtr
 	gVariantNewTuple               func(children unsafe.Pointer, n uintptr) trayPtr
 	gVariantTypeNew                func(s *byte) trayPtr
@@ -29,7 +30,9 @@ var (
 	gVariantGetChildValue          func(v trayPtr, i uintptr) trayPtr
 	gVariantGetVariant             func(v trayPtr) trayPtr
 	gVariantGetBoolean             func(v trayPtr) bool
+	gVariantGetTypeString          func(v trayPtr) trayPtr
 	gVariantUnref                  func(v trayPtr)
+	gSignalConnectData             func(instance trayPtr, signal *byte, handler, data, destroy trayPtr, flags int32) uint64
 	gObjectUnref                   func(obj trayPtr)
 	gErrorFree                     func(e trayPtr)
 )
@@ -38,6 +41,7 @@ const trayWatcherName = "org.kde.StatusNotifierWatcher"
 
 var (
 	traySignalCB trayPtr
+	trayClosedCB trayPtr
 	trayWatchMu  sync.Mutex
 	trayWatchCh  chan struct{}
 )
@@ -85,6 +89,7 @@ func initTrayHost() error {
 			{gio, &gDBusConnectionCallSync, "g_dbus_connection_call_sync"},
 			{gio, &gDBusConnectionSignalSubscribe, "g_dbus_connection_signal_subscribe"},
 			{gio, &gDBusConnectionSignalUnsub, "g_dbus_connection_signal_unsubscribe"},
+			{gio, &gDBusConnectionIsClosed, "g_dbus_connection_is_closed"},
 			{glib, &gVariantNewString, "g_variant_new_string"},
 			{glib, &gVariantNewTuple, "g_variant_new_tuple"},
 			{glib, &gVariantTypeNew, "g_variant_type_new"},
@@ -92,9 +97,11 @@ func initTrayHost() error {
 			{glib, &gVariantGetChildValue, "g_variant_get_child_value"},
 			{glib, &gVariantGetVariant, "g_variant_get_variant"},
 			{glib, &gVariantGetBoolean, "g_variant_get_boolean"},
+			{glib, &gVariantGetTypeString, "g_variant_get_type_string"},
 			{glib, &gVariantUnref, "g_variant_unref"},
 			{glib, &gErrorFree, "g_error_free"},
 			{gobject, &gObjectUnref, "g_object_unref"},
+			{gobject, &gSignalConnectData, "g_signal_connect_data"},
 		}
 		for _, b := range bindings {
 			if err := bindTrayFunc(b.lib, b.fn, b.nm); err != nil {
@@ -103,18 +110,25 @@ func initTrayHost() error {
 			}
 		}
 		traySignalCB = purego.NewCallback(func(conn, sender, path, iface, signal, params, data trayPtr) {
-			trayWatchMu.Lock()
-			ch := trayWatchCh
-			trayWatchMu.Unlock()
-			if ch != nil {
-				select {
-				case ch <- struct{}{}:
-				default:
-				}
-			}
+			notifyTrayWatch()
+		})
+		trayClosedCB = purego.NewCallback(func(conn, remote, gerr, data trayPtr) {
+			notifyTrayWatch()
 		})
 	})
 	return trayHostErr
+}
+
+func notifyTrayWatch() {
+	trayWatchMu.Lock()
+	ch := trayWatchCh
+	trayWatchMu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func trayCStr(s string) *byte {
@@ -187,6 +201,9 @@ func trayTupleBool(conn trayPtr, name, path, iface, method string, params trayPt
 			return false
 		}
 		defer gVariantUnref(inner)
+		if trayGoStr(gVariantGetTypeString(inner)) != "b" {
+			return false
+		}
 		return gVariantGetBoolean(inner)
 	}
 	return gVariantGetBoolean(child)
@@ -240,16 +257,32 @@ func connectTrayBus(ctx context.Context, timeout time.Duration) (trayPtr, error)
 	}
 }
 
-func subscribeTraySignals(conn trayPtr) []uint32 {
-	sub := func(sender, iface, member, path, arg0 string) uint32 {
-		return gDBusConnectionSignalSubscribe(conn, trayCStr(sender), trayCStr(iface), trayCStr(member), trayCStr(path), trayCStr(arg0), 0, traySignalCB, 0, 0)
+func subscribeTraySignals(conn trayPtr) ([]uint32, error) {
+	sub := func(sender, iface, member, path, arg0 string) (uint32, error) {
+		id := gDBusConnectionSignalSubscribe(conn, trayCStr(sender), trayCStr(iface), trayCStr(member), trayCStr(path), trayCStr(arg0), 0, traySignalCB, 0, 0)
+		if id == 0 {
+			return 0, errors.New("trayhost: signal subscription failed")
+		}
+		return id, nil
 	}
-	return []uint32{
-		sub("org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", trayWatcherName),
-		sub("", trayWatcherName, "StatusNotifierHostRegistered", "", ""),
-		sub("", trayWatcherName, "StatusNotifierHostUnregistered", "", ""),
-		sub("", "org.freedesktop.DBus.Properties", "PropertiesChanged", "", trayWatcherName),
+	specs := []struct{ sender, iface, member, path, arg0 string }{
+		{"org.freedesktop.DBus", "org.freedesktop.DBus", "NameOwnerChanged", "/org/freedesktop/DBus", trayWatcherName},
+		{"", trayWatcherName, "StatusNotifierHostRegistered", "", ""},
+		{"", trayWatcherName, "StatusNotifierHostUnregistered", "", ""},
+		{"", "org.freedesktop.DBus.Properties", "PropertiesChanged", "", trayWatcherName},
 	}
+	ids := make([]uint32, 0, len(specs))
+	for _, sp := range specs {
+		id, err := sub(sp.sender, sp.iface, sp.member, sp.path, sp.arg0)
+		if err != nil {
+			for _, old := range ids {
+				gDBusConnectionSignalUnsub(conn, old)
+			}
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func watchTrayHost(ctx context.Context, update func(trayHostState)) {
@@ -264,6 +297,7 @@ func watchTrayHost(ctx context.Context, update func(trayHostState)) {
 		return
 	}
 	defer gObjectUnref(conn)
+	gSignalConnectData(conn, trayCStr("closed"), trayClosedCB, 0, 0, 0)
 	signals := make(chan struct{}, 1)
 	trayWatchMu.Lock()
 	trayWatchCh = signals
@@ -275,20 +309,40 @@ func watchTrayHost(ctx context.Context, update func(trayHostState)) {
 		}
 		trayWatchMu.Unlock()
 	}()
-	ids := subscribeTraySignals(conn)
+	ids, err := subscribeTraySignals(conn)
+	if err != nil {
+		update(trayHostAbsent)
+		return
+	}
 	defer func() {
 		for _, id := range ids {
-			gDBusConnectionSignalUnsub(conn, id)
+			if id != 0 {
+				gDBusConnectionSignalUnsub(conn, id)
+			}
 		}
 	}()
-	emit := func() {
-		if probeTrayHost(conn) {
+	emit := func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if gDBusConnectionIsClosed(conn) {
+			update(trayHostAbsent)
+			return false
+		}
+		present := probeTrayHost(conn)
+		if ctx.Err() != nil {
+			return false
+		}
+		if present {
 			update(trayHostPresent)
 		} else {
 			update(trayHostAbsent)
 		}
+		return true
 	}
-	emit()
+	if !emit() {
+		return
+	}
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	defer func() {
@@ -307,7 +361,9 @@ func watchTrayHost(ctx context.Context, update func(trayHostState)) {
 			}
 		case <-timerC:
 			timerC = nil
-			emit()
+			if !emit() {
+				return
+			}
 		}
 	}
 }

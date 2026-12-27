@@ -308,3 +308,35 @@ func TestRuntimeCloseCancelsInFlightAndIsIdempotent(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 }
+
+func TestRuntimeParallelChunksCompileAll(t *testing.T) {
+	dir := t.TempDir()
+	statusCh := make(chan []ListStatus, 1)
+	prepare := func(ctx context.Context, dir string, sources []Source) ([]CompiledList, error) {
+		return []CompiledList{{ID: "easylist", Name: "EasyList", Rules: []string{
+			`[{"ok":1}]`,
+			`[{"ok":2}]`,
+			`[{"ok":3}]`,
+		}}}, nil
+	}
+	compiler := &fakeCompiler{}
+	r := NewRuntime(RuntimeOptions{
+		Compiler: compiler,
+		Sources:  []Source{{ID: "easylist", Name: "EasyList"}},
+		Dir:      dir,
+		Prepare:  prepare,
+		Run:      func(fn func()) { fn() },
+	})
+	r.Reload(true, nil, ReloadCallbacks{OnStatus: func(s []ListStatus) { statusCh <- s }})
+	select {
+	case <-statusCh:
+	case <-time.After(time.Second):
+		t.Fatal("parallel chunk compile did not publish status")
+	}
+	compiler.mu.Lock()
+	calls := compiler.calls
+	compiler.mu.Unlock()
+	if calls != 3 {
+		t.Fatalf("compiler calls = %d, want 3", calls)
+	}
+}

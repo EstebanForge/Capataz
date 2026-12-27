@@ -238,11 +238,7 @@ func badfilterSet(text string) map[string]bool {
 				hasBad = true
 				continue
 			}
-			if hasBad {
-				kept = append(kept, o)
-			} else {
-				kept = append(kept, o)
-			}
+			kept = append(kept, o)
 		}
 		if hasBad {
 			bad[pat+"$"+strings.Join(kept, ",")] = true
@@ -743,9 +739,13 @@ func endsWithSeparatorCaret(pat string) bool {
 var defaultResourceTypesList = []string{"image", "style-sheet", "script", "font", "raw", "svg-document", "media", "ping", "fetch", "websocket", "other"}
 var allResourceTypesList = []string{"document", "image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "ping", "fetch", "websocket", "other"}
 
-func defaultResourceTypes() []string { return defaultResourceTypesList }
+func defaultResourceTypes() []string {
+	return defaultResourceTypesList[:len(defaultResourceTypesList):len(defaultResourceTypesList)]
+}
 
-func allResourceTypes() []string { return allResourceTypesList }
+func allResourceTypes() []string {
+	return allResourceTypesList[:len(allResourceTypesList):len(allResourceTypesList)]
+}
 
 func isHostDomain(d string) bool {
 	if d == "" {

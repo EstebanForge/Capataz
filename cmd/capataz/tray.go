@@ -33,11 +33,14 @@ func (a *capatazApp) startTrayProbe() {
 	go func() {
 		var last trayHostState = 255
 		watchTrayHost(ctx, func(state trayHostState) {
-			if state == last {
+			if ctx.Err() != nil || state == last {
 				return
 			}
 			last = state
 			mygo.RunOnMain(func() {
+				if ctx.Err() != nil {
+					return
+				}
 				prev := a.trayHost.Peek()
 				a.trayHost.Set(state)
 				hidden := a.win != nil && !a.win.IsDestroyed() && !a.win.IsVisible()

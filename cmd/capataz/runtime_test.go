@@ -620,3 +620,25 @@ func TestEnsureLoadedRestoresHibernatedSessionState(t *testing.T) {
 		t.Fatal("session state was not cleared after load")
 	}
 }
+
+func TestUpdateSpecDisablingHibernatedServiceClearsState(t *testing.T) {
+	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{})
+	entry := rt.ByID("a")
+	entry.applyLifecycle(eventWebViewCreated)
+	entry.applyLifecycle(eventServiceSuspended)
+	rt.mu.Lock()
+	entry.sessionState = []byte("saved")
+	rt.mu.Unlock()
+	next := entry.spec
+	next.Disabled = true
+	rt.UpdateSpec(entry, next)
+	if entry.lifecycle.State() != serviceUnloaded {
+		t.Fatalf("lifecycle after disabling hibernated service = %s, want unloaded", entry.lifecycle.State())
+	}
+	rt.mu.Lock()
+	state := entry.sessionState
+	rt.mu.Unlock()
+	if state != nil {
+		t.Fatal("session state retained after disabling hibernated service")
+	}
+}

@@ -190,10 +190,13 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 	if e == nil {
 		return
 	}
-	if e.spec.ResolvedURL() != spec.ResolvedURL() || e.spec.UserAgent != spec.UserAgent || e.spec.ModDisabled != spec.ModDisabled {
+	if spec.Disabled || e.spec.ResolvedURL() != spec.ResolvedURL() || e.spec.UserAgent != spec.UserAgent || e.spec.ModDisabled != spec.ModDisabled {
 		r.mu.Lock()
 		e.sessionState = nil
 		r.mu.Unlock()
+	}
+	if spec.Disabled && e.lifecycle.State() == serviceSuspended && !r.HasView(e) {
+		e.applyLifecycle(eventServiceUnloaded)
 	}
 	e.spec = spec
 	e.origin = services.NewOriginMatcher(spec)
@@ -872,9 +875,14 @@ func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
 	}
 	if e.lifecycle.State() == serviceSuspended && !r.HasView(e) {
 		r.EnsureLoaded(e)
-		r.TouchActivity(e, r.deps.Now())
-		r.deps.Status("Resumed " + e.spec.Name)
-		log.Printf("service=%s event=resumed", e.spec.ID)
+		if view := r.View(e); view != nil {
+			view.Focus()
+			r.TouchActivity(e, r.deps.Now())
+			r.deps.Status("Resumed " + e.spec.Name)
+			log.Printf("service=%s event=resumed", e.spec.ID)
+		} else {
+			r.deps.Status("Resuming " + e.spec.Name)
+		}
 		r.scheduleIdle()
 		return
 	}
@@ -1139,6 +1147,10 @@ func (r *serviceRuntime) checkIdleDue(now time.Time) {
 		}
 		if runtime.GOOS != "windows" {
 			r.endSuspend(entry)
+			if r.activeID.Peek() == entry.spec.ID {
+				r.scheduleIdle()
+				continue
+			}
 			if r.hibernate(entry, view) {
 				log.Printf("service=%s event=idle_hibernated", entry.spec.ID)
 			} else {

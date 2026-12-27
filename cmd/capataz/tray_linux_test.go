@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !android && (amd64 || arm64 || loong64)
 
 package main
 
@@ -20,4 +20,14 @@ func TestTrayHostProbeSmoke(t *testing.T) {
 	}
 	defer gObjectUnref(conn)
 	_ = probeTrayHost(conn)
+	ids, err := subscribeTraySignals(conn)
+	if err != nil {
+		t.Fatalf("subscribeTraySignals: %v", err)
+	}
+	for _, id := range ids {
+		if id == 0 {
+			t.Fatal("zero subscription id")
+		}
+		gDBusConnectionSignalUnsub(conn, id)
+	}
 }

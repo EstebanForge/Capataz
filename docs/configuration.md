@@ -27,7 +27,7 @@ Missing files and missing fields use defaults. Icon fetches only connect to publ
 | `user_agent` | string | Safari 27.3 user agent on all platforms (WebKitGTK apps stall with an X11+Safari hybrid) |
 | `global_mods` | string array | `[]`. Mod IDs injected into every service as CSS/userscripts with `capataz.id` and `capataz.injectCSS` only |
 | `close_to_tray` | bool | `false`. Hide the window to the tray instead of quitting on close. On Linux the tray host is detected asynchronously; if none is present the window closes normally |
-| `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables; max `10080`. Suspended services stop notifications and unread updates until selected. Page suspension is available on Windows; WebKit on macOS and Linux cannot suspend pages |
+| `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables; max `10080`. Suspended services stop notifications and unread updates until selected. On Windows pages suspend in place; on macOS and Linux Capataz saves page session state and unloads the idle WebView, then restores it when selected |
 | `adblock` | bool | `true`. Block ads and trackers using EasyList, EasyPrivacy, and Peter Lowe's list |
 | `adblock_disabled_lists` | string array | `[]`. Filter list IDs to skip: `easylist`, `easyprivacy`, `peterlowes` |
 

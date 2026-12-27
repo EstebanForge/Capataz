@@ -44,6 +44,7 @@ type serviceEntry struct {
 	layoutGen      uint64
 	quick          *ui.Signal[int]
 	origin         *services.OriginMatcher
+	sessionState   []byte
 	iconLoading    bool
 	adblockOn      bool
 	suspendPending bool

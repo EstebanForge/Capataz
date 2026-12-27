@@ -85,25 +85,50 @@ type Converted struct {
 
 // Convert parses an Adblock Plus or uBlock Origin filter list into WebKit
 // content blocker rules.
-func Convert(text string) (Converted, error) {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	bad := badfilterSet(lines)
+func forEachLine(text string, fn func(line string) bool) {
+	for len(text) > 0 {
+		line := text
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			line = text[:i]
+			text = text[i+1:]
+		} else {
+			text = ""
+		}
+		if strings.HasSuffix(line, "\r") {
+			line = line[:len(line)-1]
+		}
+		if !fn(line) {
+			return
+		}
+	}
+}
 
+func Convert(text string) (Converted, error) {
+	var bad map[string]bool
+	if strings.Contains(text, "badfilter") {
+		bad = badfilterSet(text)
+	}
 	c := Converted{Stats: Stats{Reasons: map[string]int{}}}
-	for _, raw := range lines {
+	if est := len(text) / 48; est > 16 {
+		if est > MaxRulesPerList*2 {
+			est = MaxRulesPerList * 2
+		}
+		c.Rules = make([]Rule, 0, est)
+	}
+	forEachLine(text, func(raw string) bool {
 		line := strings.TrimSpace(raw)
 		if line == "" || isComment(line) {
-			continue
+			return true
 		}
-		if bad[normalizeBadfilter(line)] {
-			continue
+		if len(bad) > 0 && bad[normalizeBadfilter(line)] {
+			return true
 		}
 		c.Stats.Total++
 		parsed, reason := parseLine(line)
 		if reason != "" {
 			c.Stats.Dropped++
 			c.Stats.Reasons[reason]++
-			continue
+			return true
 		}
 		for _, r := range parsed {
 			switch r.kind {
@@ -120,7 +145,8 @@ func Convert(text string) (Converted, error) {
 			}
 			c.Rules = append(c.Rules, r)
 		}
-	}
+		return true
+	})
 	sort.SliceStable(c.Rules, func(i, j int) bool {
 		return c.Rules[i].kind < c.Rules[j].kind
 	})
@@ -193,30 +219,36 @@ func isComment(line string) bool {
 	return false
 }
 
-func badfilterSet(lines []string) map[string]bool {
+func badfilterSet(text string) map[string]bool {
 	bad := map[string]bool{}
-	for _, raw := range lines {
+	forEachLine(text, func(raw string) bool {
 		line := strings.TrimSpace(raw)
-		if line == "" || isComment(line) {
-			continue
+		if line == "" || isComment(line) || !strings.Contains(line, "badfilter") {
+			return true
 		}
 		pat, opts, ok := splitOptions(line)
 		if !ok {
-			continue
+			return true
 		}
 		hasBad := false
-		kept := make([]string, 0, len(opts))
-		for _, o := range opts {
-			if strings.TrimSpace(o) == "badfilter" {
+		var kept []string
+		for o := range strings.SplitSeq(opts, ",") {
+			o = strings.TrimSpace(o)
+			if o == "badfilter" {
 				hasBad = true
 				continue
 			}
-			kept = append(kept, strings.TrimSpace(o))
+			if hasBad {
+				kept = append(kept, o)
+			} else {
+				kept = append(kept, o)
+			}
 		}
 		if hasBad {
 			bad[pat+"$"+strings.Join(kept, ",")] = true
 		}
-	}
+		return true
+	})
 	return bad
 }
 
@@ -225,8 +257,11 @@ func normalizeBadfilter(line string) string {
 	if !ok {
 		return line + "$"
 	}
-	kept := make([]string, 0, len(opts))
-	for _, o := range opts {
+	if !strings.Contains(opts, "badfilter") && !strings.ContainsAny(opts, " \t") {
+		return pat + "$" + opts
+	}
+	kept := make([]string, 0, strings.Count(opts, ",")+1)
+	for o := range strings.SplitSeq(opts, ",") {
 		o = strings.TrimSpace(o)
 		if o != "badfilter" {
 			kept = append(kept, o)
@@ -236,7 +271,7 @@ func normalizeBadfilter(line string) string {
 }
 
 // splitOptions splits a filter line at its last unescaped '$'.
-func splitOptions(line string) (string, []string, bool) {
+func splitOptions(line string) (string, string, bool) {
 	idx := -1
 	escaped := false
 	for i := 0; i < len(line); i++ {
@@ -253,10 +288,9 @@ func splitOptions(line string) (string, []string, bool) {
 		}
 	}
 	if idx < 0 {
-		return line, nil, false
+		return line, "", false
 	}
-	opts := strings.Split(line[idx+1:], ",")
-	return line[:idx], opts, true
+	return line[:idx], line[idx+1:], true
 }
 
 type parseOptions struct {
@@ -290,6 +324,9 @@ func parseLine(line string) ([]Rule, string) {
 }
 
 func isHostsEntry(line string) bool {
+	if !strings.ContainsAny(line, " \t") {
+		return false
+	}
 	fields := strings.Fields(line)
 	if len(fields) == 2 && strings.Contains(fields[0], ".") && strings.Contains(fields[1], ".") {
 		return true
@@ -451,9 +488,9 @@ func parseNetwork(line string) ([]Rule, string) {
 	return rules, ""
 }
 
-func parseOptionList(opts []string) (parseOptions, string) {
+func parseOptionList(opts string) (parseOptions, string) {
 	var o parseOptions
-	for _, raw := range opts {
+	for raw := range strings.SplitSeq(opts, ",") {
 		opt := strings.TrimSpace(raw)
 		if opt == "" {
 			continue
@@ -566,7 +603,7 @@ func parseDomains(raw, sep string, cosmetic bool) (ifDomain, unlessDomain []stri
 	if raw == "" {
 		return nil, nil, ""
 	}
-	for _, part := range strings.Split(raw, sep) {
+	for part := range strings.SplitSeq(raw, sep) {
 		d := strings.ToLower(strings.TrimSpace(part))
 		if d == "" {
 			continue
@@ -703,13 +740,12 @@ func endsWithSeparatorCaret(pat string) bool {
 	return strings.HasSuffix(pat, "^") && !strings.HasSuffix(pat, `\^`)
 }
 
-func defaultResourceTypes() []string {
-	return []string{"image", "style-sheet", "script", "font", "raw", "svg-document", "media", "ping", "fetch", "websocket", "other"}
-}
+var defaultResourceTypesList = []string{"image", "style-sheet", "script", "font", "raw", "svg-document", "media", "ping", "fetch", "websocket", "other"}
+var allResourceTypesList = []string{"document", "image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "ping", "fetch", "websocket", "other"}
 
-func allResourceTypes() []string {
-	return []string{"document", "image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup", "ping", "fetch", "websocket", "other"}
-}
+func defaultResourceTypes() []string { return defaultResourceTypesList }
+
+func allResourceTypes() []string { return allResourceTypesList }
 
 func isHostDomain(d string) bool {
 	if d == "" {
@@ -726,6 +762,7 @@ func isHostDomain(d string) bool {
 
 func escapeDomain(d string) string {
 	var b strings.Builder
+	b.Grow(len(d) * 2)
 	for i := 0; i < len(d); i++ {
 		if d[i] == '.' {
 			b.WriteByte('\\')
@@ -737,6 +774,7 @@ func escapeDomain(d string) string {
 
 func convertPattern(pat string) (string, error) {
 	var b strings.Builder
+	b.Grow(len(pat) * 2)
 	if strings.HasPrefix(pat, "|") {
 		b.WriteString("^")
 		pat = pat[1:]

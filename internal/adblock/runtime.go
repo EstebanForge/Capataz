@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -239,27 +240,83 @@ func (r *Runtime) Reload(needed bool, disabledIDs []string, cb ReloadCallbacks) 
 			statuses = append(statuses, st)
 		}
 		mgr := &Manager{Dir: dir}
-		var compiled []*mygo.ContentRules
+		type chunkJob struct {
+			listID     string
+			chunkIndex int
+			id         string
+			raw        string
+		}
+		type chunkResult struct {
+			listID     string
+			chunkIndex int
+			id         string
+			rules      []*mygo.ContentRules
+			keptRaw    []json.RawMessage
+			pruned     bool
+		}
+		var jobs []chunkJob
 		for _, list := range lists {
 			log.Printf("adblock list=%s kept=%d dropped=%d network=%d cosmetic=%d exception=%d reasons=%v",
 				list.ID, list.Stats.Total-list.Stats.Dropped, list.Stats.Dropped,
 				list.Stats.Network, list.Stats.Cosmetic, list.Stats.Exception, list.Stats.Reasons)
 			for i, raw := range list.Rules {
-				id := fmt.Sprintf("capataz-%s-%d", list.ID, i)
-				chunkRules, keptRaw, pruned := r.compileChunk(id, raw)
+				jobs = append(jobs, chunkJob{
+					listID:     list.ID,
+					chunkIndex: i,
+					id:         fmt.Sprintf("capataz-%s-%d", list.ID, i),
+					raw:        raw,
+				})
 				list.Rules[i] = ""
-				compiled = append(compiled, chunkRules...)
-				if pruned {
-					if keptRaw == nil {
-						keptRaw = []json.RawMessage{}
+			}
+		}
+		results := make([]chunkResult, len(jobs))
+		workers := min(4, max(1, goruntime.GOMAXPROCS(0)))
+		if workers > len(jobs) {
+			workers = len(jobs)
+		}
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(next.Add(1) - 1)
+					if idx >= len(jobs) {
+						return
 					}
 					if !r.current(gen) {
 						return
 					}
-					if cleaned, err := json.Marshal(keptRaw); err == nil {
-						if err := mgr.SaveChunk(list.ID, i, cleaned); err != nil {
-							log.Printf("adblock id=%s event=cache_prune_error err=%v", id, err)
-						}
+					job := &jobs[idx]
+					rules, keptRaw, pruned := r.compileChunk(job.id, job.raw)
+					job.raw = ""
+					results[idx] = chunkResult{
+						listID:     job.listID,
+						chunkIndex: job.chunkIndex,
+						id:         job.id,
+						rules:      rules,
+						keptRaw:    keptRaw,
+						pruned:     pruned,
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		var compiled []*mygo.ContentRules
+		for _, res := range results {
+			if !r.current(gen) {
+				return
+			}
+			compiled = append(compiled, res.rules...)
+			if res.pruned {
+				keptRaw := res.keptRaw
+				if keptRaw == nil {
+					keptRaw = []json.RawMessage{}
+				}
+				if cleaned, err := json.Marshal(keptRaw); err == nil {
+					if err := mgr.SaveChunk(res.listID, res.chunkIndex, cleaned); err != nil {
+						log.Printf("adblock id=%s event=cache_prune_error err=%v", res.id, err)
 					}
 				}
 			}

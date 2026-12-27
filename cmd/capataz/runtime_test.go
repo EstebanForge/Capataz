@@ -17,11 +17,13 @@ type fakeViewFactory struct {
 	mu    sync.Mutex
 	calls int
 	view  serviceView
+	opts  []mygo.WebViewOptions
 }
 
-func (f *fakeViewFactory) NewWebView(mygo.WebViewOptions) (serviceView, error) {
+func (f *fakeViewFactory) NewWebView(opts mygo.WebViewOptions) (serviceView, error) {
 	f.mu.Lock()
 	f.calls++
+	f.opts = append(f.opts, opts)
 	f.mu.Unlock()
 	if f.view != nil {
 		return f.view, nil
@@ -587,5 +589,34 @@ func TestModCacheAndRuntimeFreshTokens(t *testing.T) {
 	third, err := app.loadMod("alpha")
 	if err != nil || third == first {
 		t.Fatalf("resetModCaches did not clear panel cache: (%p, %p, %v)", third, first, err)
+	}
+}
+
+func TestEnsureLoadedRestoresHibernatedSessionState(t *testing.T) {
+	factory := &fakeViewFactory{}
+	rt := newServiceRuntime([]services.Spec{{ID: "a", Name: "A", URL: "https://a.example.com/"}}, runtimeDeps{
+		Views: factory,
+	})
+	entry := rt.ByID("a")
+	entry.applyLifecycle(eventWebViewCreated)
+	entry.applyLifecycle(eventServiceSuspended)
+	rt.mu.Lock()
+	entry.sessionState = []byte("saved-state")
+	rt.mu.Unlock()
+	rt.EnsureLoaded(entry)
+	if entry.lifecycle.State() != serviceActive {
+		t.Fatalf("lifecycle after hibernated load = %s, want active", entry.lifecycle.State())
+	}
+	factory.mu.Lock()
+	opts := append([]mygo.WebViewOptions(nil), factory.opts...)
+	factory.mu.Unlock()
+	if len(opts) != 1 || string(opts[0].Page.SessionState) != "saved-state" {
+		t.Fatalf("restored session state = %q, want saved-state", opts[0].Page.SessionState)
+	}
+	rt.mu.Lock()
+	remaining := entry.sessionState
+	rt.mu.Unlock()
+	if remaining != nil {
+		t.Fatal("session state was not cleared after load")
 	}
 }

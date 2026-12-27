@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -189,6 +190,11 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 	if e == nil {
 		return
 	}
+	if e.spec.ResolvedURL() != spec.ResolvedURL() || e.spec.UserAgent != spec.UserAgent || e.spec.ModDisabled != spec.ModDisabled {
+		r.mu.Lock()
+		e.sessionState = nil
+		r.mu.Unlock()
+	}
 	e.spec = spec
 	e.origin = services.NewOriginMatcher(spec)
 	e.name.Set(spec.Name)
@@ -246,6 +252,9 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	if r.HasView(e) {
 		return
 	}
+	if e.lifecycle.State() == serviceSuspended {
+		e.applyLifecycle(eventServiceUnloaded)
+	}
 
 	if r.deps.Adblock != nil && r.deps.Adblock.Pending(e, r.deps.AdBlockEnabled()) {
 		if !r.beginLoading(e) {
@@ -283,11 +292,15 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 		return
 	}
 
+	r.mu.Lock()
+	sessionState := e.sessionState
+	r.mu.Unlock()
 	pageOpts := mygo.PageOptions{
 		Session:              e.session,
 		UserAgent:            e.spec.EffectiveUserAgent(r.deps.UserAgent()),
 		DevTools:             mygo.DevToolsEnabled,
 		BackgroundThrottling: mygo.ThrottlingOn,
+		SessionState:         sessionState,
 	}
 	origin := serviceOrigin(url)
 	if origin != "" {
@@ -336,6 +349,9 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 		return
 	}
 
+	r.mu.Lock()
+	e.sessionState = nil
+	r.mu.Unlock()
 	page := view.Page()
 	if page != nil {
 		r.wirePage(e, page, mod)
@@ -664,6 +680,9 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 		}
 	}
 	r.markUnloaded(e)
+	r.mu.Lock()
+	e.sessionState = nil
+	r.mu.Unlock()
 	e.pid.Set(0)
 	e.rssKB.Set(0)
 	e.audible.Set(false)
@@ -848,11 +867,25 @@ func (r *serviceRuntime) ReloadActive() {
 }
 
 func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	if e.lifecycle.State() == serviceSuspended && !r.HasView(e) {
+		r.EnsureLoaded(e)
+		r.TouchActivity(e, r.deps.Now())
+		r.deps.Status("Resumed " + e.spec.Name)
+		log.Printf("service=%s event=resumed", e.spec.ID)
+		r.scheduleIdle()
+		return
+	}
 	view := r.View(e)
-	if e == nil || view == nil {
+	if view == nil {
 		return
 	}
 	page := view.Page()
+	if page == nil {
+		return
+	}
 	if page.IsSuspended() || e.lifecycle.State() == serviceSuspended {
 		page.Resume()
 		if e.lifecycle.State() == serviceSuspended {
@@ -864,8 +897,31 @@ func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
 		r.scheduleIdle()
 		return
 	}
+	if runtime.GOOS != "windows" {
+		if r.hibernate(e, view) {
+			r.deps.Status("Suspended " + e.spec.Name)
+			log.Printf("service=%s event=hibernated", e.spec.ID)
+		} else {
+			msg := fmt.Sprintf("Suspend %s failed", e.spec.Name)
+			r.deps.Status(msg)
+		}
+		r.scheduleIdle()
+		return
+	}
 	page.Suspend(func(err error) {
 		if err != nil {
+			if errors.Is(err, errors.ErrUnsupported) {
+				if r.hibernate(e, view) {
+					r.deps.Status("Suspended " + e.spec.Name)
+					log.Printf("service=%s event=hibernated", e.spec.ID)
+				} else {
+					msg := fmt.Sprintf("Suspend %s failed: %v", e.spec.Name, err)
+					log.Print(msg)
+					r.deps.Status(msg)
+				}
+				r.scheduleIdle()
+				return
+			}
 			msg := fmt.Sprintf("Suspend %s failed: %v", e.spec.Name, err)
 			log.Print(msg)
 			r.deps.Status(msg)
@@ -876,6 +932,49 @@ func (r *serviceRuntime) ToggleSuspend(e *serviceEntry) {
 		log.Printf("service=%s event=suspended", e.spec.ID)
 		r.scheduleIdle()
 	})
+}
+
+// hibernate saves the page's session state and destroys its WebView, freeing
+// the renderer process and all page memory while preserving session data.
+func (r *serviceRuntime) hibernate(e *serviceEntry, view serviceView) bool {
+	if e == nil || view == nil || view.Page() == nil {
+		return false
+	}
+	if e.lifecycle.State() != serviceActive {
+		return false
+	}
+	state, err := view.Page().SessionState()
+	if err != nil {
+		log.Printf("service=%s event=hibernate_state_error err=%v", e.spec.ID, err)
+		return false
+	}
+	r.mu.Lock()
+	if e.view != view {
+		r.mu.Unlock()
+		return false
+	}
+	e.sessionState = append([]byte(nil), state...)
+	r.mu.Unlock()
+	r.closePopups(e)
+	if r.takeView(e) != view {
+		return false
+	}
+	page := view.Page()
+	if b := r.bridge(); b != nil {
+		b.UnregisterToken(e.spec.ID)
+		if page != nil {
+			b.UnregisterPage(page)
+		}
+	}
+	r.markUnloaded(e)
+	e.pid.Set(0)
+	e.rssKB.Set(0)
+	e.audible.Set(false)
+	e.adblockOn = false
+	e.applyLifecycle(eventServiceSuspended)
+	view.Destroy()
+	r.scheduleIdle()
+	return true
 }
 
 func (r *serviceRuntime) ToggleMute(e *serviceEntry) {
@@ -1038,6 +1137,19 @@ func (r *serviceRuntime) checkIdleDue(now time.Time) {
 			r.endSuspend(entry)
 			continue
 		}
+		if runtime.GOOS != "windows" {
+			r.endSuspend(entry)
+			if r.hibernate(entry, view) {
+				log.Printf("service=%s event=idle_hibernated", entry.spec.ID)
+			} else {
+				r.mu.Lock()
+				entry.suspendFailed = true
+				r.mu.Unlock()
+				log.Printf("service=%s event=idle_hibernate_failed", entry.spec.ID)
+				r.scheduleIdle()
+			}
+			continue
+		}
 		view.Page().Suspend(func(err error) {
 			finish := func() {
 				r.endSuspend(entry)
@@ -1048,6 +1160,19 @@ func (r *serviceRuntime) checkIdleDue(now time.Time) {
 				return
 			}
 			if err != nil {
+				if errors.Is(err, errors.ErrUnsupported) {
+					r.endSuspend(entry)
+					if r.hibernate(entry, view) {
+						log.Printf("service=%s event=idle_hibernated", entry.spec.ID)
+					} else {
+						r.mu.Lock()
+						entry.suspendFailed = true
+						r.mu.Unlock()
+						log.Printf("service=%s event=idle_hibernate_failed", entry.spec.ID)
+						r.scheduleIdle()
+					}
+					return
+				}
 				r.mu.Lock()
 				entry.suspendFailed = true
 				r.mu.Unlock()

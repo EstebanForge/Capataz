@@ -30,6 +30,7 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
     "api.harvestapp.com": ["/v2/"]
   },
   "popup_hosts": ["platform.harvestapp.com", "id.getharvest.com"],
+  "in_app_hosts": ["platform.harvestapp.com", "id.getharvest.com"],
   "secrets": ["harvest_account_id", "harvest_token"],
   "inject_secrets": {
     "api.harvestapp.com": {
@@ -54,6 +55,7 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
 | `host_methods` | Optional per-host allowed HTTP methods. Defaults to GET, POST, PUT, PATCH, DELETE, HEAD. |
 | `host_paths` | Optional per-host allowed path prefixes. Defaults to every path. |
 | `popup_hosts` | Exact HTTPS hostnames whose `window.open` / `target="_blank"` popups open in-app sharing the service's **Session** and `window.opener` |
+| `in_app_hosts` | Exact HTTPS hostnames or `*.domain` wildcards whose navigations (links, redirects, iframes) stay inside the service's webview and popups while the mod is loaded, instead of opening in the OS browser |
 | `secrets` | Secret key names stored by Go in `secrets/<id>.json` (`0600`) |
 | `inject_secrets` | Per-host outbound header templates where Go substitutes `{{secret_name}}` |
 

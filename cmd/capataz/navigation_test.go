@@ -361,6 +361,58 @@ func TestDecideNavigationPopupPolicy(t *testing.T) {
 	}
 }
 
+func TestDecideNavigationModInAppHosts(t *testing.T) {
+	dir := t.TempDir()
+	modDir := filepath.Join(dir, "harvest")
+	if err := os.MkdirAll(modDir, 0o700); err != nil {
+		t.Fatalf("mkdir mod dir: %v", err)
+	}
+	manifest := `{
+		"id": "harvest",
+		"name": "Harvest",
+		"in_app_hosts": ["platform.harvestapp.com", "*.harvestapp.com"]
+	}`
+	if err := os.WriteFile(filepath.Join(modDir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	mod, err := mods.LoadFromDir(modDir)
+	if err != nil {
+		t.Fatalf("LoadFromDir() error: %v", err)
+	}
+	spec := services.Spec{ID: "asana-harvest", Name: "Asana", URL: "https://app.asana.com/"}
+
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://platform.harvestapp.com/platform/success",
+		CurrentURL:    "https://platform.harvestapp.com/platform/timer",
+		UserInitiated: true,
+	}); got != navAllow {
+		t.Fatalf("mod in-app host will-navigate = %s, want allow", got)
+	}
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://platform.harvestapp.com/platform/timer?service=app.asana.com",
+		CurrentURL:    "https://app.asana.com/",
+		UserInitiated: true,
+		IsWindowOpen:  true,
+	}); got != navLoadInPage {
+		t.Fatalf("mod in-app host window.open = %s, want load_in_page", got)
+	}
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://platform.harvestapp.com/platform/success",
+		CurrentURL:    "https://id.getharvest.com/accounts",
+		UserInitiated: true,
+		AllowModHosts: true,
+	}); got != navAllow {
+		t.Fatalf("mod in-app host popup navigation = %s, want allow", got)
+	}
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://example.com/",
+		CurrentURL:    "https://app.asana.com/",
+		UserInitiated: true,
+	}); got != navOpenExternal {
+		t.Fatalf("unlisted host = %s, want open_external", got)
+	}
+}
+
 func TestDecideNavigationAuthChainRejectsHTTP(t *testing.T) {
 	spec := services.Spec{ID: "app", URL: "https://app.example.com/"}
 	req := navigationRequest{

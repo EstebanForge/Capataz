@@ -22,6 +22,10 @@
     "platform.harvestapp.com",
     "id.getharvest.com"
   ],
+  "in_app_hosts": [
+    "platform.harvestapp.com",
+    "id.getharvest.com"
+  ],
   "secrets": [
     "harvest_account_id",
     "harvest_token"

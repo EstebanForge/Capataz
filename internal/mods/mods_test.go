@@ -81,6 +81,55 @@ func TestLoadFromDirValid(t *testing.T) {
 	}
 }
 
+func TestModInAppHosts(t *testing.T) {
+	dir := t.TempDir()
+	modDir := filepath.Join(dir, "inapp")
+	if err := os.MkdirAll(modDir, 0o700); err != nil {
+		t.Fatalf("mkdir mod dir: %v", err)
+	}
+	manifest := `{
+		"id": "inapp",
+		"name": "InApp Test",
+		"in_app_hosts": ["platform.example", "*.harvestapp.com"]
+	}`
+	if err := os.WriteFile(filepath.Join(modDir, "manifest.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	r, err := LoadFromDir(modDir)
+	if err != nil {
+		t.Fatalf("LoadFromDir() error: %v", err)
+	}
+	for _, u := range []string{
+		"https://platform.example/platform/success",
+		"https://id.harvestapp.com/oauth2/authorize",
+	} {
+		if !r.InAppAllowed(u) {
+			t.Errorf("InAppAllowed(%q) = false, want true", u)
+		}
+	}
+	for _, u := range []string{
+		"http://platform.example/",
+		"https://evil.example/",
+		"https://harvestapp.com.evil.example/",
+	} {
+		if r.InAppAllowed(u) {
+			t.Errorf("InAppAllowed(%q) = true, want false", u)
+		}
+	}
+
+	bad := filepath.Join(dir, "bad")
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		t.Fatalf("mkdir bad mod dir: %v", err)
+	}
+	badManifest := `{"id":"bad","name":"Bad","in_app_hosts":["https://platform.example/"]}`
+	if err := os.WriteFile(filepath.Join(bad, "manifest.json"), []byte(badManifest), 0o600); err != nil {
+		t.Fatalf("write bad manifest: %v", err)
+	}
+	if _, err := LoadFromDir(bad); err == nil {
+		t.Fatal("LoadFromDir() accepted an in_app_hosts entry with a scheme")
+	}
+}
+
 func TestLoadFromDirRejectsUnsafeManifest(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "secret.js")
 	writeFile(t, outside, "alert(1)")

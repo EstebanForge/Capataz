@@ -60,6 +60,7 @@ type Manifest struct {
 	HostMethods   map[string][]string        `json:"host_methods,omitempty"`
 	HostPaths     map[string][]string        `json:"host_paths,omitempty"`
 	PopupHosts    []string                   `json:"popup_hosts,omitempty"`
+	InAppHosts    []string                   `json:"in_app_hosts,omitempty"`
 	Secrets       []string                   `json:"secrets,omitempty"`
 	InjectSecrets map[string]SecretInjection `json:"inject_secrets,omitempty"`
 }
@@ -75,6 +76,7 @@ type Mod struct {
 	hostPaths   map[string][]string
 	caps        map[Capability]struct{}
 	popupHosts  map[string]struct{}
+	inAppHosts  map[string]struct{}
 	secrets     map[string]struct{}
 	token       string
 }
@@ -225,6 +227,16 @@ func LoadFromDir(dir string) (*Mod, error) {
 		popupHosts[h] = struct{}{}
 	}
 
+	inAppHosts := make(map[string]struct{}, len(m.InAppHosts))
+	for i, raw := range m.InAppHosts {
+		h := strings.ToLower(strings.TrimSpace(raw))
+		if err := validateHostPattern(h); err != nil {
+			return nil, fmt.Errorf("mods: in_app_host %q: %w", raw, err)
+		}
+		m.InAppHosts[i] = h
+		inAppHosts[h] = struct{}{}
+	}
+
 	secrets := make(map[string]struct{}, len(m.Secrets))
 	for _, name := range m.Secrets {
 		if !validNameRe.MatchString(name) {
@@ -267,6 +279,7 @@ func LoadFromDir(dir string) (*Mod, error) {
 		hostPaths:   hostPaths,
 		caps:        caps,
 		popupHosts:  popupHosts,
+		inAppHosts:  inAppHosts,
 		secrets:     secrets,
 		token:       token,
 	}, nil
@@ -340,6 +353,32 @@ func (r *Mod) PopupAllowed(rawURL string) bool {
 	return ok
 }
 
+// InAppAllowed reports whether rawURL may navigate inside the Service's
+// webview, including iframes, while the mod is loaded. Hosts are exact or a
+// "*.domain" wildcard, HTTPS only.
+func (r *Mod) InAppAllowed(rawURL string) bool {
+	if r == nil || len(r.inAppHosts) == 0 {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return false
+	}
+	if _, ok := r.inAppHosts[host]; ok {
+		return true
+	}
+	for pattern := range r.inAppHosts {
+		if strings.HasPrefix(pattern, "*.") && strings.HasSuffix(host, pattern[1:]) {
+			return true
+		}
+	}
+	return false
+}
+
 // SecretAllowed reports whether name is declared in the mod manifest.
 func (r *Mod) SecretAllowed(name string) bool {
 	if r == nil {
@@ -347,6 +386,14 @@ func (r *Mod) SecretAllowed(name string) bool {
 	}
 	_, ok := r.secrets[name]
 	return ok
+}
+
+// validateHostPattern accepts an exact hostname or a "*.domain" wildcard.
+func validateHostPattern(pattern string) error {
+	if strings.HasPrefix(pattern, "*.") {
+		return validateHost(strings.TrimPrefix(pattern, "*."))
+	}
+	return validateHost(pattern)
 }
 
 func validateHost(host string) error {

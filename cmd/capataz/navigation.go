@@ -155,6 +155,7 @@ func isTwoLetterAlpha(s string) bool {
 // decideNavigation resolves one navigation request against the Service's
 // in-app hosts, common OAuth/SSO identity hosts, and its Mod's popup hosts.
 func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) navigationAction {
+	modInApp := mod != nil && mod.InAppAllowed(req.URL)
 	if !req.IsWindowOpen && req.AllowModHosts && mod != nil && mod.PopupAllowed(req.URL) {
 		return navAllow
 	}
@@ -173,7 +174,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 			}
 			return navOpenPopup
 		}
-		if req.inAppAllowed(spec) {
+		if req.inAppAllowed(spec) || modInApp {
 			return navLoadInPage
 		}
 		if isWebURL(req.URL) {
@@ -187,7 +188,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 	if !isWebURL(req.URL) {
 		return navAllow
 	}
-	if req.inAppAllowed(spec) || inAuthChain {
+	if req.inAppAllowed(spec) || inAuthChain || modInApp {
 		return navAllow
 	}
 	return navOpenExternal

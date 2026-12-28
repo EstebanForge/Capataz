@@ -28,6 +28,7 @@ Missing files and missing fields use defaults. Icon fetches only connect to publ
 | `global_mods` | string array | `[]`. Mod IDs injected into every service as CSS/userscripts with `capataz.id` and `capataz.injectCSS` only |
 | `close_to_tray` | bool | `false`. Hide the window to the tray instead of quitting on close. On Linux the tray host is detected asynchronously; if none is present the window closes normally |
 | `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables; max `10080`. Suspended services stop notifications and unread updates until selected. On Windows pages suspend in place; on macOS and Linux Capataz saves page session state and unloads the idle WebView, then restores it when selected |
+| `zoom_percent` | integer | `100`. Default page zoom percentage (`25`–`500`) applied to all services unless overridden per service |
 | `adblock` | bool | `true`. Block ads and trackers using EasyList, EasyPrivacy, and Peter Lowe's list |
 | `adblock_disabled_lists` | string array | `[]`. Filter list IDs to skip: `easylist`, `easyprivacy`, `peterlowes` |
 
@@ -68,6 +69,9 @@ Each listed `id` that matches a built-in Catalog preset inherits that preset's o
 | `user_agent` | Per-service user agent, wins over `config.json` |
 | `options` | Template values such as Harvest `workspace` |
 | `adblock` | Per-service bool override of the app `adblock` setting |
+| `zoom_percent` | Per-service zoom percentage (`25`–`500`), wins over `config.json` |
+| `auto_suspend_enabled` | Enable per-service idle auto-suspend; defaults to `false` |
+| `auto_suspend_minutes` | Minutes of background inactivity before auto-suspending (`1`–`60`) |
 
 ### Catalog presets
 

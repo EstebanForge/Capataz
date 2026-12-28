@@ -664,3 +664,90 @@ func TestToggleSuspendResumePreservesLoadErrorStatus(t *testing.T) {
 		t.Fatalf("last status = %q, want missing options error", last)
 	}
 }
+
+func TestRuntimeAppliesEffectiveZoomFactor(t *testing.T) {
+	factory := &fakeViewFactory{}
+	rt := newServiceRuntime([]services.Spec{
+		{ID: "inherit", Name: "Inherit", URL: "https://a.example.com/"},
+		{ID: "override", Name: "Override", URL: "https://b.example.com/", ZoomPercent: 125},
+		{ID: "reset", Name: "Reset", URL: "https://c.example.com/", ZoomPercent: 100},
+	}, runtimeDeps{
+		Views:       factory,
+		Adblock:     &fakeAdblockGate{ready: make(chan struct{})},
+		RunOnMain:   func(fn func()) { fn() },
+		ZoomPercent: func() int { return 110 },
+	})
+
+	rt.EnsureLoaded(rt.ByID("inherit"))
+	rt.EnsureLoaded(rt.ByID("override"))
+	rt.EnsureLoaded(rt.ByID("reset"))
+
+	if len(factory.opts) != 3 {
+		t.Fatalf("factory calls = %d, want 3", len(factory.opts))
+	}
+	if !zoomMatches(factory.opts[0].Page.ZoomFactor, 1.1) {
+		t.Fatalf("inherit ZoomFactor = %v, want 1.1", factory.opts[0].Page.ZoomFactor)
+	}
+	if !zoomMatches(factory.opts[1].Page.ZoomFactor, 1.25) {
+		t.Fatalf("override ZoomFactor = %v, want 1.25", factory.opts[1].Page.ZoomFactor)
+	}
+	if !zoomMatches(factory.opts[2].Page.ZoomFactor, 1.0) {
+		t.Fatalf("reset ZoomFactor = %v, want 1.0", factory.opts[2].Page.ZoomFactor)
+	}
+
+	popupOpts := rt.popupWindowOptions(rt.ByID("override"), 500, 700)
+	if !zoomMatches(popupOpts.Page.ZoomFactor, 1.25) {
+		t.Fatalf("popup ZoomFactor = %v, want 1.25", popupOpts.Page.ZoomFactor)
+	}
+}
+
+func TestPerServiceAutoSuspendCandidatesAndTimer(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	rt := newServiceRuntime([]services.Spec{
+		{ID: "active", Name: "Active", URL: "https://active.example.com/"},
+		{ID: "off", Name: "Off", URL: "https://off.example.com/"},
+		{ID: "due-soon", Name: "DueSoon", URL: "https://soon.example.com/", AutoSuspendEnabled: true, AutoSuspendMinutes: 5},
+		{ID: "not-due", Name: "NotDue", URL: "https://later.example.com/", AutoSuspendEnabled: true, AutoSuspendMinutes: 10},
+		{ID: "exact", Name: "Exact", URL: "https://exact.example.com/", AutoSuspendEnabled: true, AutoSuspendMinutes: 5},
+	}, runtimeDeps{
+		Now:             func() time.Time { return now },
+		IdleSuspendMins: func() int { return 0 },
+	})
+	for _, id := range []string{"active", "off", "due-soon", "not-due", "exact"} {
+		e := rt.ByID(id)
+		rt.setView(e, fakeServiceView{})
+		e.applyLifecycle(eventWebViewCreated)
+		rt.TouchActivity(e, now.Add(-60*time.Minute))
+	}
+	rt.TouchActivity(rt.ByID("due-soon"), now.Add(-4*time.Minute))
+	rt.TouchActivity(rt.ByID("not-due"), now.Add(-6*time.Minute))
+	rt.TouchActivity(rt.ByID("exact"), now.Add(-5*time.Minute))
+
+	got := rt.IdleSuspendCandidates(now, 0)
+	if len(got) != 1 || got[0].spec.ID != "exact" {
+		ids := make([]string, len(got))
+		for i, e := range got {
+			ids[i] = e.spec.ID
+		}
+		t.Fatalf("IdleSuspendCandidates(0) = %v, want [exact]", ids)
+	}
+
+	rt.RescheduleIdle()
+	rt.mu.Lock()
+	armed := rt.idleTimer
+	rt.mu.Unlock()
+	if armed == nil {
+		t.Fatal("idle timer did not arm when global=0 and per-service auto-suspend is enabled")
+	}
+	rt.StopIdleTimer()
+
+	// Per-service timeout overrides global default when enabled.
+	gotGlobal := rt.IdleSuspendCandidates(now, 30)
+	if len(gotGlobal) != 2 || gotGlobal[0].spec.ID != "off" || gotGlobal[1].spec.ID != "exact" {
+		ids := make([]string, len(gotGlobal))
+		for i, e := range gotGlobal {
+			ids[i] = e.spec.ID
+		}
+		t.Fatalf("IdleSuspendCandidates(30) = %v, want [off exact]", ids)
+	}
+}

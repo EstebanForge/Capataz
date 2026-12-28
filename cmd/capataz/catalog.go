@@ -12,12 +12,14 @@ import (
 
 // catalogEffects describes what the app must do after a committed catalog edit.
 type catalogEffects struct {
-	RevokeTokenID    string
-	ReloadID         string
-	NeedsFallback    bool
-	RecompileAdblock bool
-	Removed          *serviceEntry
-	DeleteDataID     string
+	RevokeTokenID      string
+	ReloadID           string
+	ZoomChangedID      string
+	AutoSuspendChanged bool
+	NeedsFallback      bool
+	RecompileAdblock   bool
+	Removed            *serviceEntry
+	DeleteDataID       string
 }
 
 // serviceCatalog is the transaction module for configured Services: it
@@ -65,6 +67,12 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 	if err := next.ValidateOptions(); err != nil {
 		return catalogEffects{}, err
 	}
+	if err := services.ValidateZoomPercent(next.ZoomPercent); err != nil {
+		return catalogEffects{}, err
+	}
+	if err := services.ValidateAutoSuspend(next.AutoSuspendEnabled, next.AutoSuspendMinutes); err != nil {
+		return catalogEffects{}, err
+	}
 	old := e.spec
 	list := c.runtime.Snapshot()
 	specs := make([]services.Spec, 0, len(list))
@@ -96,6 +104,11 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 	}
 	if needsReloadOnSave(old, next) || (next.Disabled && !old.Disabled) {
 		eff.ReloadID = next.ID
+	} else if old.ZoomPercent != next.ZoomPercent {
+		eff.ZoomChangedID = next.ID
+	}
+	if old.AutoSuspendEnabled != next.AutoSuspendEnabled || old.AutoSuspendMinutes != next.AutoSuspendMinutes {
+		eff.AutoSuspendChanged = true
 	}
 	if next.Disabled && c.runtime.ActiveID().Peek() == next.ID {
 		eff.NeedsFallback = true
@@ -108,6 +121,12 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 
 func (c *serviceCatalog) Add(spec services.Spec, globalAdblock bool) (*serviceEntry, catalogEffects, error) {
 	if err := spec.ValidateOptions(); err != nil {
+		return nil, catalogEffects{}, err
+	}
+	if err := services.ValidateZoomPercent(spec.ZoomPercent); err != nil {
+		return nil, catalogEffects{}, err
+	}
+	if err := services.ValidateAutoSuspend(spec.AutoSuspendEnabled, spec.AutoSuspendMinutes); err != nil {
 		return nil, catalogEffects{}, err
 	}
 	list := c.runtime.Snapshot()
@@ -236,5 +255,12 @@ func (c *serviceCatalog) Apply(eff catalogEffects, applyAdblock func(recompile b
 				c.runtime.EnsureLoaded(e)
 			}
 		}
+	} else if eff.ZoomChangedID != "" {
+		if e := c.runtime.ByID(eff.ZoomChangedID); e != nil {
+			c.runtime.ApplyServiceZoom(e)
+		}
+	}
+	if eff.AutoSuspendChanged {
+		c.runtime.RescheduleIdle()
 	}
 }

@@ -109,7 +109,66 @@ func TestSettingsDiffNoEffectFields(t *testing.T) {
 	next := base
 	next.CloseToTray = true
 	next.IdleSuspendMinutes = 60
-	if eff := settingsDiff(base, next); eff.ReloadServices || eff.AdblockChanged {
+	if eff := settingsDiff(base, next); eff.ReloadServices || eff.AdblockChanged || eff.ZoomChanged {
 		t.Fatalf("no-effect fields changed effects = %+v", eff)
+	}
+}
+
+func TestSettingsFormZoomPercent(t *testing.T) {
+	form := newSettingsForm(services.AppConfig{})
+	if form.zoomPercent.Peek() != "" {
+		t.Fatalf("unset zoomPercent = %q, want empty", form.zoomPercent.Peek())
+	}
+	got, err := form.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ZoomPercent != 0 {
+		t.Fatalf("Config.ZoomPercent = %d, want 0", got.ZoomPercent)
+	}
+
+	form.zoomPercent.Set("110")
+	got, err = form.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ZoomPercent != 110 {
+		t.Fatalf("Config.ZoomPercent = %d, want 110", got.ZoomPercent)
+	}
+
+	form.Load(services.AppConfig{ZoomPercent: 125})
+	if form.zoomPercent.Peek() != "125" {
+		t.Fatalf("Load zoomPercent = %q, want 125", form.zoomPercent.Peek())
+	}
+	form.Load(services.AppConfig{})
+	if form.zoomPercent.Peek() != "" {
+		t.Fatalf("Load zero zoomPercent = %q, want empty", form.zoomPercent.Peek())
+	}
+
+	for _, bad := range []string{"abc", "-1", "24", "501"} {
+		form.zoomPercent.Set(bad)
+		if _, err := form.Config(); err == nil {
+			t.Fatalf("Config(%q) = nil error, want error", bad)
+		}
+	}
+
+	form.zoomPercent.Set("0")
+	got, err = form.Config()
+	if err != nil || got.ZoomPercent != 0 {
+		t.Fatalf("Config(\"0\") = %d, %v; want 0, nil", got.ZoomPercent, err)
+	}
+}
+
+func TestSettingsDiffZoomOnly(t *testing.T) {
+	base := services.AppConfig{}
+	same := services.AppConfig{ZoomPercent: 100}
+	if eff := settingsDiff(base, same); eff.ZoomChanged || eff.ReloadServices || eff.AdblockChanged {
+		t.Fatalf("0 vs 100 effects = %+v, want none", eff)
+	}
+
+	next := services.AppConfig{ZoomPercent: 110}
+	eff := settingsDiff(base, next)
+	if !eff.ZoomChanged || eff.ReloadServices || eff.AdblockChanged {
+		t.Fatalf("zoom change effects = %+v, want ZoomChanged only", eff)
 	}
 }

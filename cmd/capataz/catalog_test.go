@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/EstebanForge/Capataz/internal/services"
 )
@@ -203,5 +204,101 @@ func TestCatalogAddRecompilesAdblockWhenFirstNeeded(t *testing.T) {
 	app.catalog.Apply(eff, func(recompile bool) { gotRecompile = recompile })
 	if !gotRecompile {
 		t.Fatal("Apply did not forward RecompileAdblock")
+	}
+}
+
+func TestCatalogUpdateZoomPercentEffectsAndValidation(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
+	entry := app.runtime.ByID("a")
+
+	bad := entry.spec
+	bad.ZoomPercent = 10
+	if _, err := app.catalog.Update(entry, bad, true); err == nil {
+		t.Fatal("Update accepted invalid zoom percent")
+	}
+	if entry.spec.ZoomPercent != 0 {
+		t.Fatalf("spec mutated on invalid zoom: %d", entry.spec.ZoomPercent)
+	}
+
+	if _, _, err := app.catalog.Add(services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/", ZoomPercent: 600}, true); err == nil {
+		t.Fatal("Add accepted invalid zoom percent")
+	}
+
+	next := entry.spec
+	next.ZoomPercent = 120
+	eff, err := app.catalog.Update(entry, next, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff.ZoomChangedID != "a" {
+		t.Fatalf("ZoomChangedID = %q, want a", eff.ZoomChangedID)
+	}
+	if eff.ReloadID != "" || eff.RevokeTokenID != "" {
+		t.Fatalf("zoom-only edit should not reload or revoke token: %+v", eff)
+	}
+}
+
+func TestCatalogUpdateAutoSuspendValidationAndEffect(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
+	entry := app.runtime.ByID("a")
+
+	bad := entry.spec
+	bad.AutoSuspendEnabled = true
+	bad.AutoSuspendMinutes = 0
+	if _, err := app.catalog.Update(entry, bad, true); err == nil {
+		t.Fatal("Update accepted enabled auto-suspend with 0 minutes")
+	}
+	if _, _, err := app.catalog.Add(services.Spec{
+		ID:                 "b",
+		Name:               "B",
+		URL:                "https://b.example.com/",
+		AutoSuspendEnabled: true,
+		AutoSuspendMinutes: 61,
+	}, true); err == nil {
+		t.Fatal("Add accepted auto-suspend > 60 minutes")
+	}
+
+	next := entry.spec
+	next.AutoSuspendEnabled = true
+	next.AutoSuspendMinutes = 10
+	eff, err := app.catalog.Update(entry, next, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eff.AutoSuspendChanged {
+		t.Fatal("AutoSuspendChanged = false, want true")
+	}
+	if eff.ReloadID != "" || eff.RevokeTokenID != "" {
+		t.Fatalf("auto-suspend edit should not reload or revoke token: %+v", eff)
+	}
+}
+
+func TestCatalogApplyAutoSuspendChangeArmsIdleTimer(t *testing.T) {
+	app := newTestApp(t,
+		services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"},
+		services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/"},
+	)
+	// The active Service is never suspended, so use a background one.
+	app.runtime.activeID.Set("a")
+	entry := app.runtime.ByID("b")
+	app.runtime.setView(entry, fakeServiceView{})
+	entry.applyLifecycle(eventWebViewCreated)
+	app.runtime.TouchActivity(entry, time.Now())
+	t.Cleanup(app.runtime.StopIdleTimer)
+
+	next := entry.spec
+	next.AutoSuspendEnabled = true
+	next.AutoSuspendMinutes = 10
+	eff, err := app.catalog.Update(entry, next, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.catalog.Apply(eff, nil)
+
+	app.runtime.mu.Lock()
+	armed := app.runtime.idleTimer != nil
+	app.runtime.mu.Unlock()
+	if !armed {
+		t.Fatal("enabling auto-suspend did not arm the idle timer")
 	}
 }

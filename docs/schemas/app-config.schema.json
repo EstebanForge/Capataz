@@ -34,6 +34,12 @@
       "maximum": 10080,
       "description": "Minutes of background inactivity before a non-audible Service is automatically suspended. 0 disables auto-hibernation. Maximum 10080 (7 days).",
       "default": 0
+    },
+    "zoom_percent": {
+      "type": "integer",
+      "anyOf": [{ "const": 0 }, { "minimum": 25, "maximum": 500 }],
+      "description": "Default page zoom percentage for all service webviews unless overridden per service. 100 means normal size; 0 means the default.",
+      "default": 100
     }
   }
 }

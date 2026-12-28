@@ -22,6 +22,75 @@ type Spec struct {
 	ModDisabled bool
 	// AdBlock overrides the app ad blocking setting when non-nil.
 	AdBlock *bool
+	// ZoomPercent overrides the app zoom percentage when > 0 (25..500).
+	ZoomPercent int
+	// AutoSuspendEnabled opts this service into per-service idle auto-suspend.
+	AutoSuspendEnabled bool
+	// AutoSuspendMinutes is the idle timeout (1..60) when AutoSuspendEnabled is true.
+	AutoSuspendMinutes int
+}
+
+const (
+	// DefaultZoomPercent is the default page zoom percentage (100% = 1.0x).
+	DefaultZoomPercent = 100
+	// MinZoomPercent is the minimum allowed zoom percentage.
+	MinZoomPercent = 25
+	// MaxZoomPercent is the maximum allowed zoom percentage.
+	MaxZoomPercent = 500
+	// MinServiceAutoSuspendMinutes is the minimum per-service auto-suspend timeout.
+	MinServiceAutoSuspendMinutes = 1
+	// MaxServiceAutoSuspendMinutes is the maximum per-service auto-suspend timeout.
+	MaxServiceAutoSuspendMinutes = 60
+	// DefaultServiceAutoSuspendMinutes is what the editor uses for a blank timeout.
+	DefaultServiceAutoSuspendMinutes = 15
+)
+
+// ValidateAutoSuspend checks per-service auto-suspend settings.
+func ValidateAutoSuspend(enabled bool, minutes int) error {
+	if enabled {
+		if minutes < MinServiceAutoSuspendMinutes || minutes > MaxServiceAutoSuspendMinutes {
+			return fmt.Errorf("auto_suspend_minutes must be %d..%d when auto_suspend_enabled is true (got %d)", MinServiceAutoSuspendMinutes, MaxServiceAutoSuspendMinutes, minutes)
+		}
+		return nil
+	}
+	if minutes != 0 && (minutes < MinServiceAutoSuspendMinutes || minutes > MaxServiceAutoSuspendMinutes) {
+		return fmt.Errorf("auto_suspend_minutes must be %d..%d (got %d)", MinServiceAutoSuspendMinutes, MaxServiceAutoSuspendMinutes, minutes)
+	}
+	return nil
+}
+
+// EffectiveAutoSuspendMinutes returns the service auto-suspend timeout when
+// enabled, otherwise the app-level idle suspend timeout.
+func (s Spec) EffectiveAutoSuspendMinutes(globalMinutes int) int {
+	if s.AutoSuspendEnabled && s.AutoSuspendMinutes > 0 {
+		return s.AutoSuspendMinutes
+	}
+	return globalMinutes
+}
+
+// ValidateZoomPercent accepts 0 (unset/inherit) or MinZoomPercent..MaxZoomPercent.
+func ValidateZoomPercent(pct int) error {
+	if pct == 0 || (pct >= MinZoomPercent && pct <= MaxZoomPercent) {
+		return nil
+	}
+	return fmt.Errorf("zoom_percent must be %d..%d (got %d)", MinZoomPercent, MaxZoomPercent, pct)
+}
+
+// EffectiveZoomPercent returns the service zoom percentage, then the app
+// default, then DefaultZoomPercent.
+func (s Spec) EffectiveZoomPercent(appDefault int) int {
+	if s.ZoomPercent > 0 {
+		return s.ZoomPercent
+	}
+	if appDefault > 0 {
+		return appDefault
+	}
+	return DefaultZoomPercent
+}
+
+// EffectiveZoomFactor returns the effective page zoom factor (1.0 = 100%).
+func (s Spec) EffectiveZoomFactor(appDefault int) float64 {
+	return float64(s.EffectiveZoomPercent(appDefault)) / 100.0
 }
 
 // EffectiveAdBlock reports whether ad blocking applies to this service.

@@ -79,6 +79,44 @@ func WithDropShadow(data []byte) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// Grayscale returns a PNG with RGB channels converted to Rec. 709 luma
+// (weights applied to the gamma-encoded values) while preserving the source alpha channel.
+func Grayscale(data []byte) ([]byte, error) {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	b := src.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return data, nil
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		for x := range w {
+			r, g, bl, a := src.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			if a == 0 {
+				continue
+			}
+			// Convert premultiplied 16-bit RGBA to non-premultiplied luminance.
+			rn := float64(r) / float64(a)
+			gn := float64(g) / float64(a)
+			bn := float64(bl) / float64(a)
+			lum := uint8(math.Round((0.2126*rn + 0.7152*gn + 0.0722*bn) * 255.0))
+			i := y*dst.Stride + x*4
+			dst.Pix[i] = lum
+			dst.Pix[i+1] = lum
+			dst.Pix[i+2] = lum
+			dst.Pix[i+3] = uint8(a >> 8)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, dst); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func extractAlpha(src image.Image, b image.Rectangle, alpha []float32, outW, outH, pad, dy int) {
 	w, h := b.Dx(), b.Dy()
 	fill := func(px func(x, y int) uint8) {

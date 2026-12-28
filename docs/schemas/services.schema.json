@@ -67,7 +67,31 @@
         "adblock": {
           "type": "boolean",
           "description": "Per-service override of the app adblock setting in config.json. Omitted uses the app value."
+        },
+        "zoom_percent": {
+          "type": "integer",
+          "anyOf": [{ "const": 0 }, { "minimum": 25, "maximum": 500 }],
+          "description": "Optional per-service page zoom percentage (25-500, 100 = normal). Omitted or 0 uses the app default from config.json."
+        },
+        "auto_suspend_enabled": {
+          "type": "boolean",
+          "description": "Whether to auto-suspend this service after inactivity. Defaults to false.",
+          "default": false
+        },
+        "auto_suspend_minutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 60,
+          "description": "Minutes of background inactivity before auto-suspending this service when auto_suspend_enabled is true (1-60). 0 means unset."
         }
+      },
+      "if": {
+        "properties": { "auto_suspend_enabled": { "const": true } },
+        "required": ["auto_suspend_enabled"]
+      },
+      "then": {
+        "properties": { "auto_suspend_minutes": { "minimum": 1 } },
+        "required": ["auto_suspend_minutes"]
       }
     }
   }

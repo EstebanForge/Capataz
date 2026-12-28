@@ -82,6 +82,7 @@ type runtimeDeps struct {
 	Now              func() time.Time
 	AdBlockEnabled   func() bool
 	IdleSuspendMins  func() int
+	ZoomPercent      func() int
 	UserAgent        func() string
 	OnActivated      func()
 	OnUnreadChanged  func()
@@ -126,6 +127,9 @@ func newServiceRuntime(specs []services.Spec, deps runtimeDeps) *serviceRuntime 
 	}
 	if deps.IdleSuspendMins == nil {
 		deps.IdleSuspendMins = func() int { return 0 }
+	}
+	if deps.ZoomPercent == nil {
+		deps.ZoomPercent = func() int { return services.DefaultZoomPercent }
 	}
 	if deps.UserAgent == nil {
 		deps.UserAgent = func() string { return "" }
@@ -301,6 +305,7 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	pageOpts := mygo.PageOptions{
 		Session:              e.session,
 		UserAgent:            e.spec.EffectiveUserAgent(r.deps.UserAgent()),
+		ZoomFactor:           r.zoomFactor(e),
 		DevTools:             mygo.DevToolsEnabled,
 		BackgroundThrottling: mygo.ThrottlingOn,
 		SessionState:         sessionState,
@@ -530,10 +535,56 @@ func (r *serviceRuntime) handleWindowOpen(e *serviceEntry, mod *mods.Mod, page *
 	return nil
 }
 
+func (r *serviceRuntime) zoomFactor(e *serviceEntry) float64 {
+	if e == nil {
+		return 1.0
+	}
+	return e.spec.EffectiveZoomFactor(r.deps.ZoomPercent())
+}
+
+// ApplyZoom pushes the effective zoom factor to every loaded Service page and
+// its open popups without reloading them.
+func (r *serviceRuntime) ApplyZoom() {
+	r.mu.Lock()
+	entries := append([]*serviceEntry(nil), r.entries...)
+	r.mu.Unlock()
+	for _, e := range entries {
+		r.ApplyServiceZoom(e)
+	}
+}
+
+// ApplyServiceZoom pushes e's effective zoom factor to its live page and open
+// popups without reloading them.
+func (r *serviceRuntime) ApplyServiceZoom(e *serviceEntry) {
+	if e == nil {
+		return
+	}
+	z := r.zoomFactor(e)
+	if view := r.View(e); view != nil {
+		if page := view.Page(); page != nil {
+			page.SetZoomFactor(z)
+		}
+	}
+	r.mu.Lock()
+	var popups []*mygo.Window
+	for w, owner := range r.popups {
+		if owner == e {
+			popups = append(popups, w)
+		}
+	}
+	r.mu.Unlock()
+	for _, w := range popups {
+		if page := w.Page(); page != nil {
+			page.SetZoomFactor(z)
+		}
+	}
+}
+
 func (r *serviceRuntime) popupWindowOptions(e *serviceEntry, w, h int) *mygo.WindowOptions {
 	pageOpts := mygo.PageOptions{
-		Session:   e.session,
-		UserAgent: e.spec.EffectiveUserAgent(r.deps.UserAgent()),
+		Session:    e.session,
+		UserAgent:  e.spec.EffectiveUserAgent(r.deps.UserAgent()),
+		ZoomFactor: r.zoomFactor(e),
 	}
 	if r.deps.Adblock != nil {
 		pageOpts.ContentRules = r.deps.Adblock.ContentRulesFor(e, r.deps.AdBlockEnabled())
@@ -1006,30 +1057,33 @@ func (r *serviceRuntime) TouchActivity(e *serviceEntry, now time.Time) {
 }
 
 func (r *serviceRuntime) IdleSuspendCandidates(now time.Time, idleMinutes int) []*serviceEntry {
-	if idleMinutes <= 0 {
-		return nil
-	}
-	if idleMinutes > services.MaxIdleSuspendMinutes {
-		idleMinutes = services.MaxIdleSuspendMinutes
-	}
-	threshold := time.Duration(idleMinutes) * time.Minute
 	activeID := r.activeID.Peek()
 	entries := r.Snapshot()
 	var candidates []*serviceEntry
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, e := range entries {
-		if e == nil || e.spec.ID == activeID || e.view == nil || e.suspendPending || e.suspendFailed {
-			continue
-		}
-		if e.lifecycle.State() != serviceActive || e.audible.Peek() {
-			continue
-		}
-		if !e.lastActiveAt.IsZero() && now.Sub(e.lastActiveAt) >= threshold {
+		if due, ok := idleDue(e, activeID, idleMinutes); ok && !now.Before(due) {
 			candidates = append(candidates, e)
 		}
 	}
 	return candidates
+}
+
+// idleDue reports when e becomes due for idle suspension, and whether it is
+// eligible at all. The caller holds r.mu.
+func idleDue(e *serviceEntry, activeID string, idleMinutes int) (time.Time, bool) {
+	if e == nil || e.spec.ID == activeID || e.view == nil || e.suspendPending || e.suspendFailed {
+		return time.Time{}, false
+	}
+	if e.lifecycle.State() != serviceActive || e.audible.Peek() || e.lastActiveAt.IsZero() {
+		return time.Time{}, false
+	}
+	mins := min(e.spec.EffectiveAutoSuspendMinutes(idleMinutes), services.MaxIdleSuspendMinutes)
+	if mins <= 0 {
+		return time.Time{}, false
+	}
+	return e.lastActiveAt.Add(time.Duration(mins) * time.Minute), true
 }
 
 func (r *serviceRuntime) RefreshServiceRSS(e *serviceEntry) {
@@ -1080,25 +1134,11 @@ func (r *serviceRuntime) scheduleIdle() {
 		return
 	}
 	idleMinutes := r.deps.IdleSuspendMins()
-	if idleMinutes <= 0 {
-		r.mu.Unlock()
-		return
-	}
-	if idleMinutes > services.MaxIdleSuspendMinutes {
-		idleMinutes = services.MaxIdleSuspendMinutes
-	}
-	threshold := time.Duration(idleMinutes) * time.Minute
 	activeID := r.activeID.Peek()
 	var earliest time.Time
 	for _, e := range r.entries {
-		if e == nil || e.spec.ID == activeID || e.view == nil || e.suspendPending || e.suspendFailed {
-			continue
-		}
-		if e.lifecycle.State() != serviceActive || e.audible.Peek() || e.lastActiveAt.IsZero() {
-			continue
-		}
-		due := e.lastActiveAt.Add(threshold)
-		if earliest.IsZero() || due.Before(earliest) {
+		due, ok := idleDue(e, activeID, idleMinutes)
+		if ok && (earliest.IsZero() || due.Before(earliest)) {
 			earliest = due
 		}
 	}
@@ -1232,6 +1272,7 @@ func (r *serviceRuntime) Add(spec services.Spec) *serviceEntry {
 		origin:    services.NewOriginMatcher(spec),
 		session:   mygo.NewSession(spec.SessionName()),
 		icon:      ui.NewSignal[ui.ImageSource](nil),
+		iconGray:  ui.NewSignal[ui.ImageSource](nil),
 		title:     ui.NewSignal(spec.Name),
 		name:      ui.NewSignal(spec.Name),
 		disabled:  ui.NewSignal(spec.Disabled),

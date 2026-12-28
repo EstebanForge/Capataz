@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -157,15 +158,18 @@ type panelState struct {
 	svcList    func() []*serviceEntry
 
 	// Selected service editor fields.
-	secretInputs   map[string]*ui.Signal[string]
-	editName       *ui.Signal[string]
-	editURL        *ui.Signal[string]
-	editUA         *ui.Signal[string]
-	editHosts      *ui.Signal[string]
-	editEnabled    *ui.Signal[bool]
-	editModEnabled *ui.Signal[bool]
-	editAdBlock    *ui.Signal[bool]
-	editOpts       map[string]*ui.Signal[string]
+	secretInputs        map[string]*ui.Signal[string]
+	editName            *ui.Signal[string]
+	editURL             *ui.Signal[string]
+	editUA              *ui.Signal[string]
+	editZoom            *ui.Signal[string]
+	editHosts           *ui.Signal[string]
+	editEnabled         *ui.Signal[bool]
+	editModEnabled      *ui.Signal[bool]
+	editAdBlock         *ui.Signal[bool]
+	editAutoSuspend     *ui.Signal[bool]
+	editAutoSuspendMins *ui.Signal[string]
+	editOpts            map[string]*ui.Signal[string]
 
 	// Add-service dialog fields.
 	addOpen         *ui.Signal[bool]
@@ -191,29 +195,32 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList func
 		firstID = entries[0].spec.ID
 	}
 	ps := &panelState{
-		selectedID:        ui.NewSignal(firstID),
-		svcList:           svcList,
-		secretInputs:      make(map[string]*ui.Signal[string]),
-		editName:          ui.NewSignal(""),
-		editURL:           ui.NewSignal(""),
-		editUA:            ui.NewSignal(""),
-		editHosts:         ui.NewSignal(""),
-		editEnabled:       ui.NewSignal(true),
-		editModEnabled:    ui.NewSignal(true),
-		editAdBlock:       ui.NewSignal(cfg.AdBlockEnabled()),
-		editOpts:          make(map[string]*ui.Signal[string]),
-		addOpen:           ui.NewSignal(false),
-		addPreset:         ui.NewSignal(addPresetCustom),
-		addName:           ui.NewSignal(""),
-		addURL:            ui.NewSignal("https://"),
-		addHosts:          ui.NewSignal(""),
-		addPlaceholders:   ui.NewSignalFunc[[]string](nil, nil),
-		addOpts:           make(map[string]*ui.Signal[string]),
-		removeOpen:        ui.NewSignal(false),
-		removeDeleteData:  ui.NewSignal(false),
-		removeTargetID:    ui.NewSignal(""),
-		removeTargetLabel: ui.NewSignal(""),
-		settings:          newSettingsForm(cfg),
+		selectedID:          ui.NewSignal(firstID),
+		svcList:             svcList,
+		secretInputs:        make(map[string]*ui.Signal[string]),
+		editName:            ui.NewSignal(""),
+		editURL:             ui.NewSignal(""),
+		editUA:              ui.NewSignal(""),
+		editZoom:            ui.NewSignal(""),
+		editHosts:           ui.NewSignal(""),
+		editEnabled:         ui.NewSignal(true),
+		editModEnabled:      ui.NewSignal(true),
+		editAdBlock:         ui.NewSignal(cfg.AdBlockEnabled()),
+		editAutoSuspend:     ui.NewSignal(false),
+		editAutoSuspendMins: ui.NewSignal(""),
+		editOpts:            make(map[string]*ui.Signal[string]),
+		addOpen:             ui.NewSignal(false),
+		addPreset:           ui.NewSignal(addPresetCustom),
+		addName:             ui.NewSignal(""),
+		addURL:              ui.NewSignal("https://"),
+		addHosts:            ui.NewSignal(""),
+		addPlaceholders:     ui.NewSignalFunc[[]string](nil, nil),
+		addOpts:             make(map[string]*ui.Signal[string]),
+		removeOpen:          ui.NewSignal(false),
+		removeDeleteData:    ui.NewSignal(false),
+		removeTargetID:      ui.NewSignal(""),
+		removeTargetLabel:   ui.NewSignal(""),
+		settings:            newSettingsForm(cfg),
 	}
 	if len(entries) > 0 {
 		ps.loadEntry(entries[0], cfg.AdBlockEnabled())
@@ -229,10 +236,13 @@ func (ps *panelState) loadEntry(e *serviceEntry, globalAdBlock bool) {
 	ps.editName.Set(e.spec.Name)
 	ps.editURL.Set(e.spec.URL)
 	ps.editUA.Set(e.spec.UserAgent)
+	ps.editZoom.Set(formatZoomPercent(e.spec.ZoomPercent))
 	ps.editHosts.Set(strings.Join(e.spec.InAppHosts, ", "))
 	ps.editEnabled.Set(!e.spec.Disabled)
 	ps.editModEnabled.Set(!e.spec.ModDisabled)
 	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(globalAdBlock))
+	ps.editAutoSuspend.Set(e.spec.AutoSuspendEnabled)
+	ps.editAutoSuspendMins.Set(formatAutoSuspendMinutes(e.spec.AutoSuspendMinutes))
 	for _, sig := range ps.editOpts {
 		sig.Set("")
 	}
@@ -410,6 +420,30 @@ func (a *capatazApp) moveService(id string, delta int) {
 	a.status.Set("Reordered services (saved to services.json)")
 }
 
+func formatAutoSuspendMinutes(mins int) string {
+	if mins <= 0 {
+		return ""
+	}
+	return strconv.Itoa(mins)
+}
+
+// parseAutoSuspendMinutes reads the minutes field. Blank means the default the
+// placeholder shows when enabled, and unset when disabled.
+func parseAutoSuspendMinutes(raw string, enabled bool) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if enabled {
+			return services.DefaultServiceAutoSuspendMinutes, nil
+		}
+		return 0, nil
+	}
+	n, err := strconv.Atoi(trimmed)
+	if err != nil || n < services.MinServiceAutoSuspendMinutes || n > services.MaxServiceAutoSuspendMinutes {
+		return 0, fmt.Errorf("auto-suspend minutes must be %d..%d", services.MinServiceAutoSuspendMinutes, services.MaxServiceAutoSuspendMinutes)
+	}
+	return n, nil
+}
+
 func (a *capatazApp) saveSelectedService() {
 	e := a.selectedPanelEntry()
 	if e == nil {
@@ -423,6 +457,12 @@ func (a *capatazApp) saveSelectedService() {
 	}
 	nextSpec.URL = strings.TrimSpace(a.panels.editURL.Peek())
 	nextSpec.UserAgent = strings.TrimSpace(a.panels.editUA.Peek())
+	zoomPct, err := parseZoomPercent(a.panels.editZoom.Peek())
+	if err != nil {
+		a.status.Set("Save failed: " + err.Error())
+		return
+	}
+	nextSpec.ZoomPercent = zoomPct
 	nextSpec.InAppHosts = splitCSV(a.panels.editHosts.Peek())
 	nextSpec.Options = a.panels.editedOptions(nextSpec.URL, oldSpec.Options)
 	nextSpec.Disabled = !a.panels.editEnabled.Peek()
@@ -434,6 +474,17 @@ func (a *capatazApp) saveSelectedService() {
 		v := adBlock
 		nextSpec.AdBlock = &v
 	}
+	autoSuspend := a.panels.editAutoSuspend.Peek()
+	autoSuspendMins, err := parseAutoSuspendMinutes(a.panels.editAutoSuspendMins.Peek(), autoSuspend)
+	switch {
+	case err == nil:
+		nextSpec.AutoSuspendMinutes = autoSuspendMins
+	case autoSuspend:
+		a.status.Set("Save failed: " + err.Error())
+		return
+	}
+	// With the toggle off the field is hidden, so a bad draft keeps the old value.
+	nextSpec.AutoSuspendEnabled = autoSuspend
 	eff, err := a.catalog.Update(e, nextSpec, a.appCfg.AdBlockEnabled())
 	if err != nil {
 		a.status.Set("Save failed: " + err.Error())
@@ -624,9 +675,16 @@ func (a *capatazApp) servicesPanel() {
 						ui.TextInput(a.panels.editURL).Style(inputSt)
 						ui.Text("User-Agent override (blank uses app default)").Style(fieldLabelSt)
 						ui.TextInput(a.panels.editUA).Placeholder(a.appCfg.EffectiveUserAgent()).Style(inputSt)
+						ui.Text("Zoom override (%, blank uses app default)").Style(fieldLabelSt)
+						ui.TextInput(a.panels.editZoom).Placeholder(strconv.Itoa(a.appCfg.EffectiveZoomPercent())).Style(inputSt)
 						ui.Text("In-app hosts (comma-separated HTTPS hostnames)").Style(fieldLabelSt)
 						ui.TextInput(a.panels.editHosts).Placeholder("accounts.google.com, workspace.google.com").Style(inputSt)
 						ui.Switch(a.panels.editAdBlock, "Block ads and trackers")
+						ui.Switch(a.panels.editAutoSuspend, "Auto-suspend when idle")
+						ui.Show(func() bool { return a.panels.editAutoSuspend.Get() }, func() {
+							ui.Text("Auto-suspend after (minutes, 1-60)").Style(fieldLabelSt)
+							ui.TextInput(a.panels.editAutoSuspendMins).Placeholder(strconv.Itoa(services.DefaultServiceAutoSuspendMinutes)).Style(inputSt)
+						})
 					})
 
 					ui.Show(func() bool { return len(services.Placeholders(a.panels.editURL.Get())) > 0 }, func() {
@@ -810,6 +868,8 @@ func (a *capatazApp) settingsPanel() {
 			})
 			ui.Text("Auto-hibernate idle Services (minutes, 0 = off)").Style(fieldLabelSt)
 			ui.TextInput(a.panels.settings.idleSuspend).Placeholder("0").Style(inputSt)
+			ui.Text("Default zoom (%, blank = 100)").Style(fieldLabelSt)
+			ui.TextInput(a.panels.settings.zoomPercent).Placeholder(strconv.Itoa(services.DefaultZoomPercent)).Style(inputSt)
 		})
 
 		ui.Column().Style(settingsCardSt).Children(func() {
@@ -892,17 +952,28 @@ func (a *capatazApp) settingsPanel() {
 				a.resetModCaches()
 				a.syncTrayProbe()
 				a.runtime.RescheduleIdle()
+				if eff.ZoomChanged && !eff.ReloadServices {
+					a.runtime.ApplyZoom()
+				}
 				switch {
 				case eff.ReloadServices && eff.AdblockChanged:
 					a.reloadAdBlock()
 					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloading services and ad blocking")
+				case eff.ReloadServices && eff.ZoomChanged:
+					a.runtime.ReloadLoaded()
+					a.status.Set("Saved config.json, updated zoom, and reloaded services")
 				case eff.ReloadServices:
 					a.runtime.ReloadLoaded()
 					a.status.Set("Saved config.json and reloaded services")
+				case eff.AdblockChanged && eff.ZoomChanged:
+					a.reloadAdBlock()
+					a.status.Set("Saved config.json, updated zoom, and reloading ad blocking")
 				case eff.AdblockChanged:
 					a.reloadAdBlock()
 					a.status.Set("Saved config.json and reloading ad blocking")
+				case eff.ZoomChanged:
+					a.status.Set("Saved config.json and updated zoom")
 				default:
 					a.status.Set("Saved config.json")
 				}

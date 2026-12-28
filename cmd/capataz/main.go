@@ -29,6 +29,7 @@ type serviceEntry struct {
 	view           serviceView
 	viewGen        uint64
 	icon           *ui.Signal[ui.ImageSource]
+	iconGray       *ui.Signal[ui.ImageSource]
 	title          *ui.Signal[string]
 	name           *ui.Signal[string]
 	disabled       *ui.Signal[bool]
@@ -128,6 +129,7 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 		Now:             time.Now,
 		AdBlockEnabled:  func() bool { return app.appCfg.AdBlockEnabled() },
 		IdleSuspendMins: func() int { return app.appCfg.IdleSuspendMinutes },
+		ZoomPercent:     func() int { return app.appCfg.EffectiveZoomPercent() },
 		UserAgent:       func() string { return app.userAgent },
 		OnActivated: func() {
 			app.panelMode.Set(panelService)
@@ -204,6 +206,8 @@ func (a *capatazApp) loadIcon(e *serviceEntry, spec services.Spec) {
 		mygo.RunOnMain(func() { e.iconLoading = false })
 		return
 	}
+	// Re-encoding the PNG is too slow for the UI thread.
+	grayData, grayErr := icons.Grayscale(data)
 	mygo.RunOnMain(func() {
 		e.iconLoading = false
 		src, err := ui.DecodeImage(data)
@@ -211,9 +215,26 @@ func (a *capatazApp) loadIcon(e *serviceEntry, spec services.Spec) {
 			log.Printf("service=%s event=icon_decode err=%v", spec.ID, err)
 			return
 		}
+		// Gray first, so a suspended Service never flashes the color icon.
+		if grayErr != nil {
+			log.Printf("service=%s event=icon_gray_error err=%v", spec.ID, grayErr)
+		} else if graySrc, err := ui.DecodeImage(grayData); err != nil {
+			log.Printf("service=%s event=icon_gray_decode err=%v", spec.ID, err)
+		} else {
+			e.iconGray.Set(graySrc)
+		}
 		e.icon.Set(src)
 		log.Printf("service=%s event=icon_loaded bytes=%d", spec.ID, len(data))
 	})
+}
+
+func (e *serviceEntry) displayIcon() ui.ImageSource {
+	if e.suspended.Get() {
+		if gray := e.iconGray.Get(); gray != nil {
+			return gray
+		}
+	}
+	return e.icon.Get()
 }
 
 func (a *capatazApp) iconButton(e *serviceEntry) {
@@ -235,9 +256,14 @@ func (a *capatazApp) iconButton(e *serviceEntry) {
 				OnClick(func() { a.runtime.Activate(e) }).
 				Children(func() {
 					ui.Show(func() bool { return e.icon.Get() != nil }, func() {
-						ui.Image(func() ui.ImageSource { return e.icon.Get() }).Style(s.Width(30), s.Height(30))
+						ui.Image(e.displayIcon).Style(s.Width(30), s.Height(30))
 					}, func() {
-						ui.Text(func() string { return initial(e.name.Get()) }).Style(s.FontSize(16), s.FontWeight(s.Bold))
+						ui.Text(func() string { return initial(e.name.Get()) }).Style(s.FontSize(16), s.FontWeight(s.Bold), s.Dynamic(func() s.Attr {
+							if e.suspended.Get() {
+								return s.Opacity(0.45)
+							}
+							return s.Opacity(1)
+						}))
 					})
 				})
 			ui.Show(func() bool { return a.cmdHeld.Get() && a.quickIndex(e) > 0 }, func() {

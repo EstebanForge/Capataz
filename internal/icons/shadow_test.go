@@ -53,6 +53,50 @@ func TestWithDropShadowInvalid(t *testing.T) {
 	}
 }
 
+func TestGrayscale(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 4, 2))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+	src.SetNRGBA(1, 0, color.NRGBA{R: 0, G: 255, B: 0, A: 128})
+	src.SetNRGBA(2, 0, color.NRGBA{R: 0, G: 0, B: 255, A: 0})
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, src); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := Grayscale(raw.Bytes())
+	if err != nil {
+		t.Fatalf("Grayscale() error: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("decode grayscale PNG: %v", err)
+	}
+
+	r, g, b, a := img.At(0, 0).RGBA()
+	if r != g || g != b {
+		t.Fatalf("opaque red pixel not gray: r=%d g=%d b=%d", r, g, b)
+	}
+	if a != 0xffff {
+		t.Fatalf("opaque alpha = %d, want 65535", a)
+	}
+
+	r, g, b, a = img.At(1, 0).RGBA()
+	if r != g || g != b {
+		t.Fatalf("semi-transparent green pixel not gray: r=%d g=%d b=%d", r, g, b)
+	}
+	if a == 0 || a == 0xffff {
+		t.Fatalf("semi-transparent alpha lost: %d", a)
+	}
+
+	if _, _, _, a = img.At(2, 0).RGBA(); a != 0 {
+		t.Fatalf("transparent pixel alpha = %d, want 0", a)
+	}
+
+	if _, err := Grayscale([]byte("not a png")); err == nil {
+		t.Fatal("expected error for invalid image bytes")
+	}
+}
+
 func BenchmarkWithDropShadow(b *testing.B) {
 	src := image.NewNRGBA(image.Rect(0, 0, 64, 64))
 	for y := 8; y < 56; y++ {

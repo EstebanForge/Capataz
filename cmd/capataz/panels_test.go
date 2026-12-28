@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -523,5 +524,120 @@ func TestMainViewResizeKeepsCleanLayout(t *testing.T) {
 		if u := tt.Untracked(); len(u) > 0 {
 			t.Fatalf("untracked reads after resize to %.0fx%.0f: %v", sz[0], sz[1], u)
 		}
+	}
+}
+
+func TestSaveSelectedServicePersistsAndValidatesZoom(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"})
+	entry := app.runtime.ByID("gmail")
+	app.panels.loadEntry(entry, true)
+
+	app.panels.editZoom.Set("15")
+	app.saveSelectedService()
+	if entry.spec.ZoomPercent != 0 {
+		t.Fatalf("invalid zoom saved: %d", entry.spec.ZoomPercent)
+	}
+	if !strings.Contains(app.status.Peek(), "Save failed:") {
+		t.Fatalf("status = %q, want Save failed", app.status.Peek())
+	}
+
+	app.panels.editZoom.Set("120")
+	app.saveSelectedService()
+	if entry.spec.ZoomPercent != 120 {
+		t.Fatalf("entry ZoomPercent = %d, want 120", entry.spec.ZoomPercent)
+	}
+
+	path, err := services.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := services.LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded[0].ZoomPercent != 120 {
+		t.Fatalf("persisted ZoomPercent = %d, want 120", loaded[0].ZoomPercent)
+	}
+
+	app.panels.editZoom.Set("")
+	app.saveSelectedService()
+	if entry.spec.ZoomPercent != 0 {
+		t.Fatalf("cleared ZoomPercent = %d, want 0", entry.spec.ZoomPercent)
+	}
+}
+
+func TestSaveSelectedServicePersistsAndValidatesAutoSuspend(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"})
+	entry := app.runtime.ByID("gmail")
+	app.panels.loadEntry(entry, true)
+
+	app.panels.editAutoSuspend.Set(true)
+	app.panels.editAutoSuspendMins.Set("0")
+	app.saveSelectedService()
+	if entry.spec.AutoSuspendEnabled {
+		t.Fatal("invalid auto-suspend saved as enabled")
+	}
+	if !strings.Contains(app.status.Peek(), "Save failed:") {
+		t.Fatalf("status = %q, want Save failed", app.status.Peek())
+	}
+
+	app.panels.editAutoSuspendMins.Set("61")
+	app.saveSelectedService()
+	if entry.spec.AutoSuspendEnabled {
+		t.Fatal("out-of-range auto-suspend saved as enabled")
+	}
+
+	app.panels.editAutoSuspendMins.Set("15")
+	app.saveSelectedService()
+	if !entry.spec.AutoSuspendEnabled || entry.spec.AutoSuspendMinutes != 15 {
+		t.Fatalf("entry auto-suspend = (%v, %d), want (true, 15)", entry.spec.AutoSuspendEnabled, entry.spec.AutoSuspendMinutes)
+	}
+
+	path, err := services.ConfigPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := services.LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !loaded[0].AutoSuspendEnabled || loaded[0].AutoSuspendMinutes != 15 {
+		t.Fatalf("persisted auto-suspend = (%v, %d), want (true, 15)", loaded[0].AutoSuspendEnabled, loaded[0].AutoSuspendMinutes)
+	}
+
+	app.panels.editAutoSuspend.Set(false)
+	app.panels.editAutoSuspendMins.Set("999")
+	app.saveSelectedService()
+	if entry.spec.AutoSuspendEnabled || entry.spec.AutoSuspendMinutes != 15 {
+		t.Fatalf("disabled entry auto-suspend = (%v, %d), want (false, 15)", entry.spec.AutoSuspendEnabled, entry.spec.AutoSuspendMinutes)
+	}
+
+	app.panels.editAutoSuspend.Set(true)
+	app.panels.editAutoSuspendMins.Set("")
+	app.saveSelectedService()
+	if !entry.spec.AutoSuspendEnabled || entry.spec.AutoSuspendMinutes != services.DefaultServiceAutoSuspendMinutes {
+		t.Fatalf("blank minutes auto-suspend = (%v, %d), want (true, default)", entry.spec.AutoSuspendEnabled, entry.spec.AutoSuspendMinutes)
+	}
+}
+
+func TestDisplayIconUsesGrayscaleWhenSuspended(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "gmail", Name: "Gmail", URL: "https://mail.google.com/"})
+	e := app.runtime.ByID("gmail")
+	colorSrc := &ui.Bitmap{}
+	graySrc := &ui.Bitmap{}
+	e.icon.Set(colorSrc)
+	e.iconGray.Set(graySrc)
+
+	if got := e.displayIcon(); got != colorSrc {
+		t.Fatal("active entry did not return color icon")
+	}
+	e.applyLifecycle(eventWebViewCreated)
+	e.applyLifecycle(eventServiceSuspended)
+	if got := e.displayIcon(); got != graySrc {
+		t.Fatal("suspended entry did not return grayscale icon")
+	}
+	e.applyLifecycle(eventServiceResumed)
+	if got := e.displayIcon(); got != colorSrc {
+		t.Fatal("resumed entry did not return color icon")
 	}
 }

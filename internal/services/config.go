@@ -18,6 +18,7 @@ type AppConfig struct {
 	GlobalMods           []string `json:"global_mods,omitempty"`
 	CloseToTray          bool     `json:"close_to_tray,omitempty"`
 	IdleSuspendMinutes   int      `json:"idle_suspend_minutes,omitempty"`
+	ZoomPercent          int      `json:"zoom_percent,omitempty"`
 	AdBlock              *bool    `json:"adblock,omitempty"`
 	AdBlockDisabledLists []string `json:"adblock_disabled_lists,omitempty"`
 }
@@ -51,6 +52,9 @@ func LoadAppConfigFrom(path string) (AppConfig, error) {
 		return cfg, err
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := ValidateZoomPercent(cfg.ZoomPercent); err != nil {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
@@ -92,20 +96,36 @@ func (c AppConfig) EffectiveUserAgent() string {
 	return DefaultUserAgent()
 }
 
+// EffectiveZoomPercent returns the app default zoom percentage (100 when unset).
+func (c AppConfig) EffectiveZoomPercent() int {
+	if c.ZoomPercent > 0 {
+		return c.ZoomPercent
+	}
+	return DefaultZoomPercent
+}
+
+// EffectiveZoomFactor returns the app default zoom factor (1.0 when unset).
+func (c AppConfig) EffectiveZoomFactor() float64 {
+	return float64(c.EffectiveZoomPercent()) / 100.0
+}
+
 type fileConfig struct {
 	Services []serviceOverride `json:"services"`
 }
 
 type serviceOverride struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name,omitempty"`
-	URL        string            `json:"url,omitempty"`
-	UserAgent  *string           `json:"user_agent,omitempty"`
-	Options    map[string]string `json:"options,omitempty"`
-	InAppHosts *[]string         `json:"in_app_hosts,omitempty"`
-	Enabled    *bool             `json:"enabled,omitempty"`
-	ModEnabled *bool             `json:"mod_enabled,omitempty"`
-	AdBlock    *bool             `json:"adblock,omitempty"`
+	ID                 string            `json:"id"`
+	Name               string            `json:"name,omitempty"`
+	URL                string            `json:"url,omitempty"`
+	UserAgent          *string           `json:"user_agent,omitempty"`
+	Options            map[string]string `json:"options,omitempty"`
+	InAppHosts         *[]string         `json:"in_app_hosts,omitempty"`
+	Enabled            *bool             `json:"enabled,omitempty"`
+	ModEnabled         *bool             `json:"mod_enabled,omitempty"`
+	AdBlock            *bool             `json:"adblock,omitempty"`
+	ZoomPercent        *int              `json:"zoom_percent,omitempty"`
+	AutoSuspendEnabled *bool             `json:"auto_suspend_enabled,omitempty"`
+	AutoSuspendMinutes *int              `json:"auto_suspend_minutes,omitempty"`
 }
 
 // ConfigPath returns the per-user service configuration file path.
@@ -204,7 +224,22 @@ func LoadFrom(path string) ([]Spec, error) {
 			v := *o.AdBlock
 			base.AdBlock = &v
 		}
+		if o.ZoomPercent != nil {
+			base.ZoomPercent = *o.ZoomPercent
+		}
+		if o.AutoSuspendEnabled != nil {
+			base.AutoSuspendEnabled = *o.AutoSuspendEnabled
+		}
+		if o.AutoSuspendMinutes != nil {
+			base.AutoSuspendMinutes = *o.AutoSuspendMinutes
+		}
 		if err := base.ValidateOptions(); err != nil {
+			return Default(), fmt.Errorf("%s: %s: %w", path, id, err)
+		}
+		if err := ValidateZoomPercent(base.ZoomPercent); err != nil {
+			return Default(), fmt.Errorf("%s: %s: %w", path, id, err)
+		}
+		if err := ValidateAutoSuspend(base.AutoSuspendEnabled, base.AutoSuspendMinutes); err != nil {
 			return Default(), fmt.Errorf("%s: %s: %w", path, id, err)
 		}
 		if _, dup := seen[id]; dup {
@@ -257,6 +292,18 @@ func SaveTo(path string, specs []Spec) error {
 		if spec.AdBlock != nil {
 			v := *spec.AdBlock
 			o.AdBlock = &v
+		}
+		if spec.ZoomPercent > 0 {
+			z := spec.ZoomPercent
+			o.ZoomPercent = &z
+		}
+		if spec.AutoSuspendEnabled {
+			v := true
+			o.AutoSuspendEnabled = &v
+		}
+		if spec.AutoSuspendMinutes > 0 {
+			m := spec.AutoSuspendMinutes
+			o.AutoSuspendMinutes = &m
 		}
 		cfg.Services = append(cfg.Services, o)
 	}

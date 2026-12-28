@@ -96,3 +96,152 @@ func TestAdBlockDefaultsOn(t *testing.T) {
 		t.Fatalf("AdBlockEnabled() = false, want true when adblock is absent")
 	}
 }
+
+func TestZoomPercentDefaultsAndRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+
+	defaults, err := LoadAppConfigFrom(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if defaults.EffectiveZoomPercent() != 100 || defaults.EffectiveZoomFactor() != 1.0 {
+		t.Fatalf("default zoom = %d (%v), want 100 (1.0)", defaults.EffectiveZoomPercent(), defaults.EffectiveZoomFactor())
+	}
+
+	wantCfg := AppConfig{ZoomPercent: 115}
+	if err := SaveAppConfigTo(cfgPath, wantCfg); err != nil {
+		t.Fatal(err)
+	}
+	gotCfg, err := LoadAppConfigFrom(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotCfg.ZoomPercent != 115 || gotCfg.EffectiveZoomFactor() != 1.15 {
+		t.Fatalf("loaded cfg zoom = %d (%v), want 115 (1.15)", gotCfg.ZoomPercent, gotCfg.EffectiveZoomFactor())
+	}
+
+	svcPath := filepath.Join(dir, "services.json")
+	input := []Spec{
+		{ID: "inherit", Name: "Inherit", URL: "https://a.example.com/"},
+		{ID: "override", Name: "Override", URL: "https://b.example.com/", ZoomPercent: 125},
+		{ID: "reset", Name: "Reset", URL: "https://c.example.com/", ZoomPercent: 100},
+	}
+	if err := SaveTo(svcPath, input); err != nil {
+		t.Fatal(err)
+	}
+	gotSvc, err := LoadFrom(svcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotSvc[0].ZoomPercent != 0 || gotSvc[0].EffectiveZoomPercent(115) != 115 {
+		t.Fatalf("inherit zoom = %d (eff %d), want 0 (eff 115)", gotSvc[0].ZoomPercent, gotSvc[0].EffectiveZoomPercent(115))
+	}
+	if gotSvc[1].ZoomPercent != 125 || gotSvc[1].EffectiveZoomFactor(115) != 1.25 {
+		t.Fatalf("override zoom = %d (eff %v), want 125 (1.25)", gotSvc[1].ZoomPercent, gotSvc[1].EffectiveZoomFactor(115))
+	}
+	if gotSvc[2].ZoomPercent != 100 || gotSvc[2].EffectiveZoomPercent(115) != 100 {
+		t.Fatalf("explicit 100 zoom = %d (eff %d), want 100 (eff 100)", gotSvc[2].ZoomPercent, gotSvc[2].EffectiveZoomPercent(115))
+	}
+}
+
+func TestZoomPercentRejectsOutOfRange(t *testing.T) {
+	for _, bad := range []int{-10, 1, 24, 501} {
+		if err := ValidateZoomPercent(bad); err == nil {
+			t.Fatalf("ValidateZoomPercent(%d) = nil, want error", bad)
+		}
+	}
+	for _, good := range []int{0, 25, 100, 110, 500} {
+		if err := ValidateZoomPercent(good); err != nil {
+			t.Fatalf("ValidateZoomPercent(%d) = %v, want nil", good, err)
+		}
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := SaveAppConfigTo(cfgPath, AppConfig{ZoomPercent: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadAppConfigFrom(cfgPath); err == nil {
+		t.Fatal("LoadAppConfigFrom accepted out-of-range zoom_percent")
+	}
+
+	svcPath := filepath.Join(dir, "services.json")
+	if err := SaveTo(svcPath, []Spec{{ID: "a", Name: "A", URL: "https://a.example.com/", ZoomPercent: 600}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFrom(svcPath); err == nil {
+		t.Fatal("LoadFrom accepted out-of-range zoom_percent")
+	}
+}
+
+func TestAutoSuspendDefaultsRoundTripAndValidation(t *testing.T) {
+	for _, bad := range []struct {
+		enabled bool
+		mins    int
+	}{
+		{true, 0},
+		{true, -5},
+		{true, 61},
+		{false, -1},
+		{false, 61},
+	} {
+		if err := ValidateAutoSuspend(bad.enabled, bad.mins); err == nil {
+			t.Fatalf("ValidateAutoSuspend(%v, %d) = nil, want error", bad.enabled, bad.mins)
+		}
+	}
+	for _, good := range []struct {
+		enabled bool
+		mins    int
+	}{
+		{false, 0},
+		{false, 15},
+		{true, 1},
+		{true, 15},
+		{true, 60},
+	} {
+		if err := ValidateAutoSuspend(good.enabled, good.mins); err != nil {
+			t.Fatalf("ValidateAutoSuspend(%v, %d) = %v, want nil", good.enabled, good.mins, err)
+		}
+	}
+
+	dir := t.TempDir()
+	svcPath := filepath.Join(dir, "services.json")
+	input := []Spec{
+		{ID: "off", Name: "Off", URL: "https://a.example.com/"},
+		{ID: "on", Name: "On", URL: "https://b.example.com/", AutoSuspendEnabled: true, AutoSuspendMinutes: 15},
+		{ID: "kept", Name: "Kept", URL: "https://c.example.com/", AutoSuspendEnabled: false, AutoSuspendMinutes: 20},
+	}
+	if err := SaveTo(svcPath, input); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadFrom(svcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].AutoSuspendEnabled || got[0].AutoSuspendMinutes != 0 {
+		t.Fatalf("default auto-suspend = (%v, %d), want (false, 0)", got[0].AutoSuspendEnabled, got[0].AutoSuspendMinutes)
+	}
+	if got[0].EffectiveAutoSuspendMinutes(0) != 0 || got[0].EffectiveAutoSuspendMinutes(30) != 30 {
+		t.Fatalf("off EffectiveAutoSuspendMinutes mismatch")
+	}
+	if !got[1].AutoSuspendEnabled || got[1].AutoSuspendMinutes != 15 {
+		t.Fatalf("enabled auto-suspend = (%v, %d), want (true, 15)", got[1].AutoSuspendEnabled, got[1].AutoSuspendMinutes)
+	}
+	if got[1].EffectiveAutoSuspendMinutes(0) != 15 || got[1].EffectiveAutoSuspendMinutes(30) != 15 {
+		t.Fatalf("on EffectiveAutoSuspendMinutes mismatch")
+	}
+	if got[2].AutoSuspendEnabled || got[2].AutoSuspendMinutes != 20 {
+		t.Fatalf("disabled-with-mins = (%v, %d), want (false, 20)", got[2].AutoSuspendEnabled, got[2].AutoSuspendMinutes)
+	}
+	if got[2].EffectiveAutoSuspendMinutes(0) != 0 || got[2].EffectiveAutoSuspendMinutes(30) != 30 {
+		t.Fatalf("kept EffectiveAutoSuspendMinutes mismatch")
+	}
+
+	if err := SaveTo(svcPath, []Spec{{ID: "bad", Name: "Bad", URL: "https://d.example.com/", AutoSuspendEnabled: true, AutoSuspendMinutes: 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFrom(svcPath); err == nil {
+		t.Fatal("LoadFrom accepted enabled auto-suspend with 0 minutes")
+	}
+}

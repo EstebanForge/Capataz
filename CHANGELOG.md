@@ -1,5 +1,10 @@
 # Changelog
 
+## 20261228.4
+
+- Keep every navigation inside an in-app popup, and open `window.open` from a popup as another in-app popup, so account and OAuth flows no longer jump to the OS browser.
+- Allow `*.domain` wildcards in mod `popup_hosts` and declare `*.harvestapp.com` in the reference asana-harvest mod.
+
 ## 20261228.3
 
 - Added `in_app_hosts` to mod manifests so a mod can keep its hosts (links, redirects, iframes, popups) inside Capataz for the service it is loaded on. The reference asana-harvest mod declares the Harvest platform and identity hosts.

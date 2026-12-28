@@ -1,5 +1,12 @@
 # Changelog
 
+## 20261228.1
+
+- Added page zoom (25 to 500 percent), set globally or per service and applied live without reloading pages.
+- Added optional per-service auto-suspend after 1 to 60 idle minutes. It is off by default, and a blank timeout uses 15 minutes.
+- Show suspended services with grayscale sidebar icons.
+- Aligned the config schemas with the values the app accepts.
+
 ## 20261227.1
 
 - Preload only the active Service at startup, dedupe modifier-key IPC, and skip the modifier preload on macOS.

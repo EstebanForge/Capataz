@@ -19,10 +19,12 @@
     "api.harvestapp.com"
   ],
   "popup_hosts": [
+    "*.harvestapp.com",
     "platform.harvestapp.com",
     "id.getharvest.com"
   ],
   "in_app_hosts": [
+    "*.harvestapp.com",
     "platform.harvestapp.com",
     "id.getharvest.com"
   ],

@@ -413,6 +413,41 @@ func TestDecideNavigationModInAppHosts(t *testing.T) {
 	}
 }
 
+func TestDecideNavigationPopupKeepsRedirectsInApp(t *testing.T) {
+	mod := writePopupMod(t)
+	spec := navSpec()
+	for _, target := range []string{
+		"https://wicket.harvestapp.com/platform/success",
+		"http://platform.harvestapp.com/platform/success",
+		"https://unlisted.example/",
+	} {
+		if got := decideNavigation(spec, mod, navigationRequest{
+			URL:           target,
+			CurrentURL:    "https://pop.example/login",
+			UserInitiated: true,
+			AllowModHosts: true,
+		}); got != navAllow {
+			t.Errorf("popup navigation to %s = %s, want allow", target, got)
+		}
+		if got := decideNavigation(spec, mod, navigationRequest{
+			URL:           target,
+			CurrentURL:    "https://mail.example.com/",
+			UserInitiated: true,
+		}); got != navOpenExternal {
+			t.Errorf("main page navigation to %s = %s, want open_external", target, got)
+		}
+	}
+	if got := decideNavigation(spec, mod, navigationRequest{
+		URL:           "https://other.example/popup",
+		CurrentURL:    "https://pop.example/login",
+		UserInitiated: true,
+		IsWindowOpen:  true,
+		AllowModHosts: true,
+	}); got != navOpenPopup {
+		t.Fatalf("popup window.open to unlisted host = %s, want open_popup", got)
+	}
+}
+
 func TestDecideNavigationAuthChainRejectsHTTP(t *testing.T) {
 	spec := services.Spec{ID: "app", URL: "https://app.example.com/"}
 	req := navigationRequest{

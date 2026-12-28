@@ -107,6 +107,9 @@ func TestModInAppHosts(t *testing.T) {
 			t.Errorf("InAppAllowed(%q) = false, want true", u)
 		}
 	}
+	if !r.InAppAllowed("https://wicket.harvestapp.com/platform/success") {
+		t.Error("InAppAllowed(wildcard subdomain) = false, want true")
+	}
 	for _, u := range []string{
 		"http://platform.example/",
 		"https://evil.example/",
@@ -148,8 +151,8 @@ func TestLoadFromDirRejectsUnsafeManifest(t *testing.T) {
 			manifest: `{"id":"ok","name":"Bad","hosts":["*.example.com"]}`,
 		},
 		{
-			name:     "wildcard popup host",
-			manifest: `{"id":"ok","name":"Bad","popup_hosts":["*.example.com"]}`,
+			name:     "malformed wildcard popup host",
+			manifest: `{"id":"ok","name":"Bad","popup_hosts":["*example.com"]}`,
 		},
 		{
 			name:     "popup host with scheme",

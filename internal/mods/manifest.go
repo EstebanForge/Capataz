@@ -220,7 +220,7 @@ func LoadFromDir(dir string) (*Mod, error) {
 	popupHosts := make(map[string]struct{}, len(m.PopupHosts))
 	for i, raw := range m.PopupHosts {
 		h := strings.ToLower(strings.TrimSpace(raw))
-		if err := validateHost(h); err != nil {
+		if err := validateHostPattern(h); err != nil {
 			return nil, fmt.Errorf("mods: popup_host %q: %w", raw, err)
 		}
 		m.PopupHosts[i] = h
@@ -349,8 +349,7 @@ func (r *Mod) PopupAllowed(rawURL string) bool {
 	if err != nil || u.Scheme != "https" {
 		return false
 	}
-	_, ok := r.popupHosts[strings.ToLower(u.Hostname())]
-	return ok
+	return hostPatternAllowed(r.popupHosts, strings.ToLower(u.Hostname()))
 }
 
 // InAppAllowed reports whether rawURL may navigate inside the Service's
@@ -368,10 +367,19 @@ func (r *Mod) InAppAllowed(rawURL string) bool {
 	if host == "" {
 		return false
 	}
-	if _, ok := r.inAppHosts[host]; ok {
+	return hostPatternAllowed(r.inAppHosts, host)
+}
+
+// hostPatternAllowed matches host against exact entries and "*.domain"
+// wildcards in set.
+func hostPatternAllowed(set map[string]struct{}, host string) bool {
+	if host == "" {
+		return false
+	}
+	if _, ok := set[host]; ok {
 		return true
 	}
-	for pattern := range r.inAppHosts {
+	for pattern := range set {
 		if strings.HasPrefix(pattern, "*.") && strings.HasSuffix(host, pattern[1:]) {
 			return true
 		}

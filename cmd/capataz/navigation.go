@@ -156,7 +156,10 @@ func isTwoLetterAlpha(s string) bool {
 // in-app hosts, common OAuth/SSO identity hosts, and its Mod's popup hosts.
 func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) navigationAction {
 	modInApp := mod != nil && mod.InAppAllowed(req.URL)
-	if !req.IsWindowOpen && req.AllowModHosts && mod != nil && mod.PopupAllowed(req.URL) {
+	// Inside an in-app popup, keep every navigation there: OAuth and account
+	// flows hop across hosts and the popup has no address bar to recover in
+	// the OS browser. AllowModHosts is true only for popup pages.
+	if !req.IsWindowOpen && req.AllowModHosts {
 		return navAllow
 	}
 	targetHTTPS := strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.URL)), "https://")
@@ -176,6 +179,9 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 		}
 		if req.inAppAllowed(spec) || modInApp {
 			return navLoadInPage
+		}
+		if req.AllowModHosts && isWebURL(req.URL) {
+			return navOpenPopup
 		}
 		if isWebURL(req.URL) {
 			return navOpenExternal

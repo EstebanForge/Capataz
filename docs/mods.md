@@ -29,8 +29,8 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
   "host_paths": {
     "api.harvestapp.com": ["/v2/"]
   },
-  "popup_hosts": ["platform.harvestapp.com", "id.getharvest.com"],
-  "in_app_hosts": ["platform.harvestapp.com", "id.getharvest.com"],
+  "popup_hosts": ["*.harvestapp.com", "id.getharvest.com"],
+  "in_app_hosts": ["*.harvestapp.com", "id.getharvest.com"],
   "secrets": ["harvest_account_id", "harvest_token"],
   "inject_secrets": {
     "api.harvestapp.com": {
@@ -54,7 +54,7 @@ For example, an Asana mod lives at `mods/asana-harvest/` (the internal ID for th
 | `hosts` | Exact HTTPS hostnames the mod may call through `capataz.http` (no wildcards, ports, or paths) |
 | `host_methods` | Optional per-host allowed HTTP methods. Defaults to GET, POST, PUT, PATCH, DELETE, HEAD. |
 | `host_paths` | Optional per-host allowed path prefixes. Defaults to every path. |
-| `popup_hosts` | Exact HTTPS hostnames whose `window.open` / `target="_blank"` popups open in-app sharing the service's **Session** and `window.opener` |
+| `popup_hosts` | HTTPS hostnames (exact or `*.domain`) whose `window.open` / `target="_blank"` popups open in-app sharing the service's **Session** and `window.opener`. Once a popup is in-app, its own navigations stay inside it. |
 | `in_app_hosts` | Exact HTTPS hostnames or `*.domain` wildcards whose navigations (links, redirects, iframes) stay inside the service's webview and popups while the mod is loaded, instead of opening in the OS browser |
 | `secrets` | Secret key names stored by Go in `secrets/<id>.json` (`0600`) |
 | `inject_secrets` | Per-host outbound header templates where Go substitutes `{{secret_name}}` |

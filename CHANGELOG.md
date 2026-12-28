@@ -3,6 +3,7 @@
 ## 20261228.2
 
 - Added Antigravity, Figma, Penpot, GitLab, and Miro to the service catalog presets.
+- Added a setup card in the service view when a service URL is missing a required option, such as the Jira site, and made the missing option required when adding a service from a preset.
 
 ## 20261228.1
 

@@ -96,6 +96,11 @@ Each listed `id` that matches a built-in Catalog preset inherits that preset's o
 | `google-chat` | Google Chat | `https://chat.google.com/` |
 | `gemini` | Gemini | `https://gemini.google.com/` |
 | `bitbucket` | Bitbucket | `https://bitbucket.org/` |
+| `antigravity` | Antigravity | `https://antigravity.google.com/remote` |
+| `figma` | Figma | `https://www.figma.com/` |
+| `penpot` | Penpot | `https://penpot.app/` |
+| `gitlab` | GitLab | `https://gitlab.com/` |
+| `miro` | Miro | `https://miro.com/` |
 
 A preset URL may contain `{{option}}` placeholders, such as Harvest `{{workspace}}` or Jira `{{site}}`; `options` supplies their values. A service whose URL template has an unresolved option does not load until the option is set.
 

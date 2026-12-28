@@ -40,14 +40,14 @@ func TestDefaultServices(t *testing.T) {
 
 func TestCatalog(t *testing.T) {
 	catalog := Catalog()
-	if len(catalog) != 19 {
-		t.Fatalf("got %d presets, want 19", len(catalog))
+	if len(catalog) != 24 {
+		t.Fatalf("got %d presets, want 24", len(catalog))
 	}
 	wantIDs := []string{
 		"whatsapp", "telegram", "slack", "discord", "gmail", "outlook",
 		"microsoft-teams", "notion", "todoist", "trello", "harvest",
 		"asana-harvest", "jira", "github", "google-calendar", "google-drive",
-		"google-chat", "gemini", "bitbucket",
+		"google-chat", "gemini", "bitbucket", "antigravity", "figma", "penpot", "gitlab", "miro",
 	}
 	seen := make(map[string]bool, len(catalog))
 	for i, svc := range catalog {

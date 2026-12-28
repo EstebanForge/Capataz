@@ -120,6 +120,36 @@ func Catalog() []Spec {
 			URL:        "https://bitbucket.org/",
 			InAppHosts: []string{"id.atlassian.com", "auth.atlassian.com"},
 		},
+		{
+			ID:         "antigravity",
+			Name:       "Antigravity",
+			URL:        "https://antigravity.google.com/remote",
+			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
+		},
+		{
+			ID:         "figma",
+			Name:       "Figma",
+			URL:        "https://www.figma.com/",
+			InAppHosts: []string{"figma.com", "*.figma.com", "accounts.google.com"},
+		},
+		{
+			ID:         "penpot",
+			Name:       "Penpot",
+			URL:        "https://penpot.app/",
+			InAppHosts: []string{"penpot.app", "*.penpot.app", "accounts.google.com"},
+		},
+		{
+			ID:         "gitlab",
+			Name:       "GitLab",
+			URL:        "https://gitlab.com/",
+			InAppHosts: []string{"gitlab.com"},
+		},
+		{
+			ID:         "miro",
+			Name:       "Miro",
+			URL:        "https://miro.com/",
+			InAppHosts: []string{"miro.com", "*.miro.com", "accounts.google.com"},
+		},
 	}
 }
 

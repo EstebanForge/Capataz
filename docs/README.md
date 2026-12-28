@@ -7,7 +7,7 @@ Capataz is a desktop container for work and productivity web services (Gmail, Wh
 </p>
 
 <p align="center">
-  <img alt="SCR-20261225-qfpj" src="https://github.com/user-attachments/assets/665b92ce-4da3-43fd-aa2c-cde2212f0b26" />
+  <img alt="Capataz window" src="../assets/capataz-window.png" />
 </p>
 
 ## Layout

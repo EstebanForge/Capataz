@@ -24,15 +24,18 @@ import (
 type serviceEntry struct {
 	// spec is owned by the main thread; runtime.UpdateSpec refreshes the
 	// reactive name and disabled signals.
-	spec           services.Spec
-	session        *mygo.Session
-	view           serviceView
-	viewGen        uint64
-	icon           *ui.Signal[ui.ImageSource]
-	iconGray       *ui.Signal[ui.ImageSource]
-	title          *ui.Signal[string]
-	name           *ui.Signal[string]
-	disabled       *ui.Signal[bool]
+	spec     services.Spec
+	session  *mygo.Session
+	view     serviceView
+	viewGen  uint64
+	icon     *ui.Signal[ui.ImageSource]
+	iconGray *ui.Signal[ui.ImageSource]
+	title    *ui.Signal[string]
+	name     *ui.Signal[string]
+	disabled *ui.Signal[bool]
+	// configError holds the setup problem that prevents the Service from
+	// loading (empty when the URL resolves).
+	configError    *ui.Signal[string]
 	url            *ui.Signal[string]
 	unread         *ui.Signal[int]
 	suspended      *ui.Signal[bool]
@@ -536,9 +539,18 @@ func (a *capatazApp) view() {
 				ui.Show(func() bool { return a.panelMode.Get() == panelServices }, a.servicesPanel)
 				ui.Show(func() bool { return a.panelMode.Get() == panelSettings }, a.settingsPanel)
 				ui.Column().Hidden(func() bool { return a.panelMode.Get() != panelService }).Style(webviewWrapSt).Children(func() {
-					ui.For(a.runtime.Loaded(), func(e *serviceEntry) string { return loadedRowKey(a.runtime, e) }, func(e *serviceEntry) {
-						ui.WebView(a.runtime.NativeView(e)).Style(webviewSt).Hidden(func() bool {
-							return a.runtime.ActiveID().Get() != e.spec.ID
+					ui.Show(func() bool {
+						e := a.runtime.Active()
+						return e != nil && e.configError.Get() != ""
+					}, a.serviceSetupError)
+					ui.Show(func() bool {
+						e := a.runtime.Active()
+						return e == nil || e.configError.Get() == ""
+					}, func() {
+						ui.For(a.runtime.Loaded(), func(e *serviceEntry) string { return loadedRowKey(a.runtime, e) }, func(e *serviceEntry) {
+							ui.WebView(a.runtime.NativeView(e)).Style(webviewSt).Hidden(func() bool {
+								return a.runtime.ActiveID().Get() != e.spec.ID
+							})
 						})
 					})
 				})
@@ -561,6 +573,42 @@ func (a *capatazApp) view() {
 		})
 		a.aboutDialog()
 		a.quickSwitcherDialog()
+	})
+}
+
+// serviceSetupError fills the service view with the setup problem when the
+// active Service cannot load, so the fix is visible without the status bar.
+func (a *capatazApp) serviceSetupError() {
+	ui.Column().Style(setupErrorSt).Children(func() {
+		ui.Column().Style(setupErrorCardSt).Children(func() {
+			ui.Text(func() string {
+				e := a.runtime.Active()
+				if e == nil {
+					return ""
+				}
+				return e.name.Get() + " needs setup"
+			}).Style(s.FontSize(16), s.FontWeight(s.Bold), s.TextColor(s.Hex("#dedcdc")))
+			ui.Text(func() string {
+				e := a.runtime.Active()
+				if e == nil {
+					return ""
+				}
+				return e.configError.Get()
+			}).Style(s.FontSize(13), s.TextColor(s.Hex("#fed7a5")))
+			ui.Text(func() string {
+				e := a.runtime.Active()
+				if e == nil {
+					return ""
+				}
+				return "URL template: " + e.spec.URL
+			}).Style(metaSt)
+			ui.Text("Open Services & Mods to fill in the missing option, or edit services.json and restart Capataz.").Style(mutedSt)
+			ui.Row().Style(s.Justify(s.Center)).Children(func() {
+				ui.ButtonBase().Style(primaryBtnSt).OnClick(func() { a.openServices() }).Children(func() {
+					ui.Text("Open Services & Mods")
+				})
+			})
+		})
 	})
 }
 

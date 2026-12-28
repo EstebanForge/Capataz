@@ -67,6 +67,17 @@ func TestCatalog(t *testing.T) {
 	}
 }
 
+func TestMissingOptions(t *testing.T) {
+	spec := Spec{URL: "https://{{site}}.atlassian.net/"}
+	if got := spec.MissingOptions(); len(got) != 1 || got[0] != "site" {
+		t.Fatalf("MissingOptions() = %v, want [site]", got)
+	}
+	spec.Options = map[string]string{"site": "acme"}
+	if got := spec.MissingOptions(); len(got) != 0 {
+		t.Fatalf("MissingOptions() = %v, want none", got)
+	}
+}
+
 func TestPlaceholders(t *testing.T) {
 	if got := Placeholders("https://{{workspace}}.harvestapp.com/"); len(got) != 1 || got[0] != "workspace" {
 		t.Fatalf("Placeholders() = %v, want [workspace]", got)

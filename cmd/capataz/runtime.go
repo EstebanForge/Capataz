@@ -7,6 +7,7 @@ import (
 	"math"
 	neturl "net/url"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -206,6 +207,7 @@ func (r *serviceRuntime) UpdateSpec(e *serviceEntry, spec services.Spec) {
 	e.origin = services.NewOriginMatcher(spec)
 	e.name.Set(spec.Name)
 	e.disabled.Set(spec.Disabled)
+	e.configError.Set(missingOptionsMessage(spec))
 	r.recomputeQuickSlots()
 	r.scheduleIdle()
 }
@@ -247,6 +249,16 @@ func (r *serviceRuntime) NativeView(e *serviceEntry) ui.NativeWebView {
 		return v.Native()
 	}
 	return nil
+}
+
+// missingOptionsMessage explains why a Service URL cannot resolve, or returns
+// "" when every placeholder has a value.
+func missingOptionsMessage(spec services.Spec) string {
+	missing := spec.MissingOptions()
+	if len(missing) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s needs the %s option in services.json", spec.Name, strings.Join(missing, ", "))
 }
 
 func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
@@ -292,7 +304,10 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 
 	url := e.spec.ResolvedURL()
 	if url == "" {
-		msg := fmt.Sprintf("%s needs service options in services.json", e.spec.Name)
+		msg := missingOptionsMessage(e.spec)
+		if msg == "" {
+			msg = fmt.Sprintf("%s needs service options in services.json", e.spec.Name)
+		}
 		log.Printf("service=%s event=missing_options", e.spec.ID)
 		r.deps.Status(msg)
 		e.applyLifecycle(eventServiceUnloaded)
@@ -1268,23 +1283,24 @@ func (r *serviceRuntime) ReloadLoaded() {
 
 func (r *serviceRuntime) Add(spec services.Spec) *serviceEntry {
 	entry := &serviceEntry{
-		spec:      spec,
-		origin:    services.NewOriginMatcher(spec),
-		session:   mygo.NewSession(spec.SessionName()),
-		icon:      ui.NewSignal[ui.ImageSource](nil),
-		iconGray:  ui.NewSignal[ui.ImageSource](nil),
-		title:     ui.NewSignal(spec.Name),
-		name:      ui.NewSignal(spec.Name),
-		disabled:  ui.NewSignal(spec.Disabled),
-		url:       ui.NewSignal(spec.ResolvedURL()),
-		unread:    ui.NewSignal(0),
-		suspended: ui.NewSignal(false),
-		crashed:   ui.NewSignal(false),
-		muted:     ui.NewSignal(false),
-		audible:   ui.NewSignal(false),
-		pid:       ui.NewSignal(0),
-		rssKB:     ui.NewSignal(int64(0)),
-		quick:     ui.NewSignal(0),
+		spec:        spec,
+		origin:      services.NewOriginMatcher(spec),
+		session:     mygo.NewSession(spec.SessionName()),
+		icon:        ui.NewSignal[ui.ImageSource](nil),
+		iconGray:    ui.NewSignal[ui.ImageSource](nil),
+		title:       ui.NewSignal(spec.Name),
+		name:        ui.NewSignal(spec.Name),
+		disabled:    ui.NewSignal(spec.Disabled),
+		configError: ui.NewSignal(missingOptionsMessage(spec)),
+		url:         ui.NewSignal(spec.ResolvedURL()),
+		unread:      ui.NewSignal(0),
+		suspended:   ui.NewSignal(false),
+		crashed:     ui.NewSignal(false),
+		muted:       ui.NewSignal(false),
+		audible:     ui.NewSignal(false),
+		pid:         ui.NewSignal(0),
+		rssKB:       ui.NewSignal(int64(0)),
+		quick:       ui.NewSignal(0),
 	}
 	r.mu.Lock()
 	r.byID[spec.ID] = entry

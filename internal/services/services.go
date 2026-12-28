@@ -237,6 +237,18 @@ func (s Spec) ResolvedURL() string {
 	return u
 }
 
+// MissingOptions returns the URL placeholder names that have no option value,
+// in template order. A Service with any missing option cannot resolve its URL.
+func (s Spec) MissingOptions() []string {
+	var missing []string
+	for _, name := range s.Placeholders() {
+		if strings.TrimSpace(s.Options[name]) == "" {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
 // ValidateOptions checks that option values used in the URL host template are
 // valid hostname labels, so an option cannot move the resolved origin.
 func (s Spec) ValidateOptions() error {

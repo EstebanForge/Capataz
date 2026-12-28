@@ -507,6 +507,12 @@ func (a *capatazApp) confirmAddService() {
 		a.status.Set("Name and URL are required")
 		return
 	}
+	for _, n := range services.Placeholders(rawURL) {
+		if a.panels.addOptionValue(n) == "" {
+			a.status.Set(fmt.Sprintf("%s: the URL option %s is required", name, n))
+			return
+		}
+	}
 	base := slugify(name)
 	if _, ok := catalogPreset(presetID); ok {
 		// The canonical preset ID keeps the mods/<id>/ directory attached

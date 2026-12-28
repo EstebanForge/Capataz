@@ -253,6 +253,24 @@ var (
 		s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(s.Palette.Border),
 	)
+	setupErrorSt = s.Of(
+		s.Grow(1),
+		s.MinWidth(0),
+		s.MinHeight(0),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Padding(24),
+	)
+	setupErrorCardSt = s.Of(
+		s.MaxWidth(520),
+		s.Padding(24),
+		s.Gap(10),
+		s.Align(s.Center),
+		s.Radius(12),
+		s.Background(s.Hex("#20212b")),
+		s.BorderWidth(1),
+		s.BorderColor(s.RGBA(254, 215, 165, 0.45)),
+	)
 	statusDotSt = s.Of(
 		s.Width(7),
 		s.Height(7),

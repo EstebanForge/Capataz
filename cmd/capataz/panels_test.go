@@ -325,6 +325,65 @@ func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {
 	mustShow(t, tt.Texts(), "acme")
 }
 
+func TestConfirmAddServiceRequiresPlaceholderOption(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	app.panels.resetAddDialog()
+	app.panels.addOpen.Set(true)
+	tt.Advance(100 * time.Millisecond)
+	app.panels.addPreset.Set("jira")
+	tt.Advance(100 * time.Millisecond)
+
+	app.confirmAddService()
+	tt.Advance(100 * time.Millisecond)
+	if app.runtime.ByID("jira") != nil {
+		t.Fatalf("jira was added without its site option")
+	}
+	if got := app.status.Peek(); !strings.Contains(got, "site") {
+		t.Errorf("status = %q, want a missing site option message", got)
+	}
+	if !app.panels.addOpen.Peek() {
+		t.Errorf("add dialog closed after a rejected add")
+	}
+
+	app.panels.addOptionSignal("site").Set("acme")
+	app.confirmAddService()
+	tt.Advance(100 * time.Millisecond)
+	jira := app.runtime.ByID("jira")
+	if jira == nil {
+		t.Fatalf("jira add with site option failed: %q", app.status.Peek())
+	}
+	if got := jira.spec.ResolvedURL(); got != "https://acme.atlassian.net/" {
+		t.Errorf("jira resolved URL = %q", got)
+	}
+}
+
+func TestServiceSetupErrorShownInView(t *testing.T) {
+	app := newTestApp(t, services.Spec{
+		ID:   "jira",
+		Name: "Jira",
+		URL:  "https://{{site}}.atlassian.net/",
+	})
+	tt := ui.NewTester(func() { app.serviceSetupError() }, 700, 500)
+	t.Cleanup(tt.Close)
+
+	texts := tt.Texts()
+	mustShow(t, texts, "Jira needs setup")
+	mustShow(t, texts, "Jira needs the site option in services.json")
+	mustShow(t, texts, "URL template: https://{{site}}.atlassian.net/")
+	mustShow(t, texts, "Open Services & Mods")
+
+	entry := app.runtime.ByID("jira")
+	next := entry.spec
+	next.Options = map[string]string{"site": "acme"}
+	app.runtime.UpdateSpec(entry, next)
+	tt.Advance(100 * time.Millisecond)
+	mustNotShow(t, tt.Texts(), "Jira needs the site option in services.json")
+}
+
 func TestRevokeTokenOnSave(t *testing.T) {
 	harvest := func(opts map[string]string) services.Spec {
 		return services.Spec{

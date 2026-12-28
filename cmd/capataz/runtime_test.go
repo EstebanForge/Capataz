@@ -660,8 +660,24 @@ func TestToggleSuspendResumePreservesLoadErrorStatus(t *testing.T) {
 	if strings.HasPrefix(last, "Resuming ") {
 		t.Fatalf("load error status was overwritten: %q", last)
 	}
-	if !strings.Contains(last, "needs service options") {
+	if !strings.Contains(last, "needs the missing option") {
 		t.Fatalf("last status = %q, want missing options error", last)
+	}
+}
+
+func TestConfigErrorTracksMissingOptions(t *testing.T) {
+	rt := newServiceRuntime([]services.Spec{{ID: "jira", Name: "Jira", URL: "https://{{site}}.atlassian.net/"}}, runtimeDeps{
+		Views: &fakeViewFactory{},
+	})
+	entry := rt.ByID("jira")
+	if got := entry.configError.Peek(); !strings.Contains(got, "site") {
+		t.Fatalf("configError = %q, want missing site option", got)
+	}
+	next := entry.spec
+	next.Options = map[string]string{"site": "acme"}
+	rt.UpdateSpec(entry, next)
+	if got := entry.configError.Peek(); got != "" {
+		t.Fatalf("configError after setting option = %q, want empty", got)
 	}
 }
 

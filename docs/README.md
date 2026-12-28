@@ -1,6 +1,6 @@
 # Capataz
 
-Capataz is a desktop container for work and productivity web services (Gmail, WhatsApp, Slack, Asana, Harvest).
+Capataz is a desktop container for work and productivity web services (Gmail, WhatsApp, Slack, Asana, Harvest, etc.).
 
 <p align="center">
   <img width="256" height="256" alt="capataz-512x512" src="https://github.com/user-attachments/assets/ee945118-0ac9-460d-bd5b-66de63a58e4c" />

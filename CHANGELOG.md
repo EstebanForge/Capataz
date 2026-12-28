@@ -1,5 +1,9 @@
 # Changelog
 
+## 20261228.3
+
+- Added `in_app_hosts` to mod manifests so a mod can keep its hosts (links, redirects, iframes, popups) inside Capataz for the service it is loaded on. The reference asana-harvest mod declares the Harvest platform and identity hosts.
+
 ## 20261228.2
 
 - Added Antigravity, Figma, Penpot, GitLab, and Miro to the service catalog presets.

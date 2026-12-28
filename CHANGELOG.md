@@ -1,5 +1,9 @@
 # Changelog
 
+## 20261228.2
+
+- Added Antigravity, Figma, Penpot, GitLab, and Miro to the service catalog presets.
+
 ## 20261228.1
 
 - Added page zoom (25 to 500 percent), set globally or per service and applied live without reloading pages.

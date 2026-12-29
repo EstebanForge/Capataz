@@ -118,7 +118,7 @@ func Catalog() []Spec {
 			ID:         "bitbucket",
 			Name:       "Bitbucket",
 			URL:        "https://bitbucket.org/",
-			InAppHosts: []string{"id.atlassian.com", "auth.atlassian.com"},
+			InAppHosts: []string{"id.atlassian.com", "auth.atlassian.com", "*.atlassian.com", "*.atlassian.net", "*.bitbucket.org"},
 		},
 		{
 			ID:         "antigravity",

@@ -487,3 +487,37 @@ func TestDecideNavigationAuthChainHTTPDenied(t *testing.T) {
 		t.Fatalf("http auth-chain navigation = %s, want open_external", got)
 	}
 }
+
+func TestDecideNavigationInAppSSOPopup(t *testing.T) {
+	figma := services.Spec{
+		ID:         "figma",
+		URL:        "https://www.figma.com/",
+		InAppHosts: []string{"figma.com", "*.figma.com", "accounts.google.com"},
+	}
+
+	ssoReq := navigationRequest{
+		URL:              "https://www.figma.com/start_google_sso?origin=web",
+		UserInitiated:    true,
+		IsWindowOpen:     true,
+		CanOpenAuthPopup: true,
+	}
+	if got := decideNavigation(figma, nil, ssoReq); got != navOpenPopup {
+		t.Fatalf("figma start_google_sso with CanOpenAuthPopup=true = %s, want %s", got, navOpenPopup)
+	}
+
+	ssoNoPopup := ssoReq
+	ssoNoPopup.CanOpenAuthPopup = false
+	if got := decideNavigation(figma, nil, ssoNoPopup); got != navLoadInPage {
+		t.Fatalf("figma start_google_sso with CanOpenAuthPopup=false = %s, want %s", got, navLoadInPage)
+	}
+
+	normalReq := navigationRequest{
+		URL:              "https://www.figma.com/file/abc123/Design",
+		UserInitiated:    true,
+		IsWindowOpen:     true,
+		CanOpenAuthPopup: true,
+	}
+	if got := decideNavigation(figma, nil, normalReq); got != navLoadInPage {
+		t.Fatalf("figma normal file window.open = %s, want %s", got, navLoadInPage)
+	}
+}

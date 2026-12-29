@@ -864,7 +864,11 @@ func (a *capatazApp) settingsPanel() {
 				}).Style(metaSt)
 			}
 			ui.Text("Default User-Agent").Style(fieldLabelSt)
-			ui.TextInput(a.panels.settings.userAgent).Placeholder(services.DefaultUserAgent()).Style(inputSt)
+			uaPlaceholder := services.DefaultUserAgent()
+			if uaPlaceholder == "" {
+				uaPlaceholder = "System default (WebView2)"
+			}
+			ui.TextInput(a.panels.settings.userAgent).Placeholder(uaPlaceholder).Style(inputSt)
 			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
 			ui.TextInput(a.panels.settings.globalMods).Placeholder("dark-scrollbars").Style(inputSt)
 			ui.Row().Style(s.Gap(8)).Children(func() {

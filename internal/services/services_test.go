@@ -375,6 +375,9 @@ func TestLoadAppConfigDefaults(t *testing.T) {
 	if DefaultUserAgentForOS("linux") != SafariMacUserAgent {
 		t.Fatalf("linux UA = %q, want SafariMacUserAgent", DefaultUserAgentForOS("linux"))
 	}
+	if DefaultUserAgentForOS("windows") != "" {
+		t.Fatalf("windows UA = %q, want empty native WebView2 default", DefaultUserAgentForOS("windows"))
+	}
 }
 
 func TestLoadAppConfigOverrides(t *testing.T) {

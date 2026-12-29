@@ -164,6 +164,7 @@ type panelState struct {
 	editUA              *ui.Signal[string]
 	editZoom            *ui.Signal[string]
 	editHosts           *ui.Signal[string]
+	editAuthPopupPaths  *ui.Signal[string]
 	editEnabled         *ui.Signal[bool]
 	editModEnabled      *ui.Signal[bool]
 	editAdBlock         *ui.Signal[bool]
@@ -203,6 +204,7 @@ func newPanelState(entries []*serviceEntry, cfg services.AppConfig, svcList func
 		editUA:              ui.NewSignal(""),
 		editZoom:            ui.NewSignal(""),
 		editHosts:           ui.NewSignal(""),
+		editAuthPopupPaths:  ui.NewSignal(""),
 		editEnabled:         ui.NewSignal(true),
 		editModEnabled:      ui.NewSignal(true),
 		editAdBlock:         ui.NewSignal(cfg.AdBlockEnabled()),
@@ -238,6 +240,7 @@ func (ps *panelState) loadEntry(e *serviceEntry, globalAdBlock bool) {
 	ps.editUA.Set(e.spec.UserAgent)
 	ps.editZoom.Set(formatZoomPercent(e.spec.ZoomPercent))
 	ps.editHosts.Set(strings.Join(e.spec.InAppHosts, ", "))
+	ps.editAuthPopupPaths.Set(strings.Join(e.spec.AuthPopupPaths, ", "))
 	ps.editEnabled.Set(!e.spec.Disabled)
 	ps.editModEnabled.Set(!e.spec.ModDisabled)
 	ps.editAdBlock.Set(e.spec.EffectiveAdBlock(globalAdBlock))
@@ -464,6 +467,11 @@ func (a *capatazApp) saveSelectedService() {
 	}
 	nextSpec.ZoomPercent = zoomPct
 	nextSpec.InAppHosts = splitCSV(a.panels.editHosts.Peek())
+	nextSpec.AuthPopupPaths = services.NormalizeAuthPopupPaths(splitCSV(a.panels.editAuthPopupPaths.Peek()))
+	if err := services.ValidateAuthPopupPaths(nextSpec.AuthPopupPaths); err != nil {
+		a.status.Set("Save failed: " + err.Error())
+		return
+	}
 	nextSpec.Options = a.panels.editedOptions(nextSpec.URL, oldSpec.Options)
 	nextSpec.Disabled = !a.panels.editEnabled.Peek()
 	nextSpec.ModDisabled = !a.panels.editModEnabled.Peek()
@@ -525,6 +533,9 @@ func (a *capatazApp) confirmAddService() {
 		Name:       name,
 		URL:        rawURL,
 		InAppHosts: splitCSV(a.panels.addHosts.Peek()),
+	}
+	if preset, ok := catalogPreset(presetID); ok {
+		spec.AuthPopupPaths = append([]string(nil), preset.AuthPopupPaths...)
 	}
 	if names := services.Placeholders(rawURL); len(names) > 0 {
 		opts := make(map[string]string, len(names))
@@ -680,11 +691,13 @@ func (a *capatazApp) servicesPanel() {
 						ui.Text("URL (supports {{option}} placeholders)").Style(fieldLabelSt)
 						ui.TextInput(a.panels.editURL).Style(inputSt)
 						ui.Text("User-Agent override (blank uses app default)").Style(fieldLabelSt)
-						ui.TextInput(a.panels.editUA).Placeholder(a.appCfg.EffectiveUserAgent()).Style(inputSt)
+						ui.TextInput(a.panels.editUA).Placeholder(userAgentPlaceholder(a.appCfg.EffectiveUserAgent())).Style(inputSt)
 						ui.Text("Zoom override (%, blank uses app default)").Style(fieldLabelSt)
 						ui.TextInput(a.panels.editZoom).Placeholder(strconv.Itoa(a.appCfg.EffectiveZoomPercent())).Style(inputSt)
 						ui.Text("In-app hosts (comma-separated HTTPS hostnames)").Style(fieldLabelSt)
 						ui.TextInput(a.panels.editHosts).Placeholder("accounts.google.com, workspace.google.com").Style(inputSt)
+						ui.Text("Auth popup paths (comma-separated path words, e.g. sso, oauth)").Style(fieldLabelSt)
+						ui.TextInput(a.panels.editAuthPopupPaths).Placeholder("sso, oauth").Style(inputSt)
 						ui.Switch(a.panels.editAdBlock, "Block ads and trackers")
 						ui.Switch(a.panels.editAutoSuspend, "Auto-suspend when idle")
 						ui.Show(func() bool { return a.panels.editAutoSuspend.Get() }, func() {
@@ -864,11 +877,7 @@ func (a *capatazApp) settingsPanel() {
 				}).Style(metaSt)
 			}
 			ui.Text("Default User-Agent").Style(fieldLabelSt)
-			uaPlaceholder := services.DefaultUserAgent()
-			if uaPlaceholder == "" {
-				uaPlaceholder = "System default (WebView2)"
-			}
-			ui.TextInput(a.panels.settings.userAgent).Placeholder(uaPlaceholder).Style(inputSt)
+			ui.TextInput(a.panels.settings.userAgent).Placeholder(userAgentPlaceholder(services.DefaultUserAgent())).Style(inputSt)
 			ui.Text("Global mods (comma-separated mod IDs enabled for all services)").Style(fieldLabelSt)
 			ui.TextInput(a.panels.settings.globalMods).Placeholder("dark-scrollbars").Style(inputSt)
 			ui.Row().Style(s.Gap(8)).Children(func() {
@@ -1006,6 +1015,15 @@ func (a *capatazApp) pathRow(label, path string) {
 			_ = mygo.Shell.OpenPath(path)
 		}).Children(func() { ui.Text("Open") })
 	})
+}
+
+// userAgentPlaceholder names the native UA when the platform default is
+// empty (Windows WebView2) so the blank field still explains itself.
+func userAgentPlaceholder(effective string) string {
+	if effective != "" {
+		return effective
+	}
+	return "System default (WebView2)"
 }
 
 func splitCSV(raw string) []string {

@@ -12,14 +12,17 @@ import (
 
 // Spec describes one service container instance.
 type Spec struct {
-	ID          string
-	Name        string
-	URL         string
-	UserAgent   string
-	Options     map[string]string
-	InAppHosts  []string
-	Disabled    bool
-	ModDisabled bool
+	ID         string
+	Name       string
+	URL        string
+	UserAgent  string
+	Options    map[string]string
+	InAppHosts []string
+	// AuthPopupPaths lists path words that mark an in-app window.open as an
+	// SSO/OAuth popup. "sso" matches /start_google_sso, not /lesson.
+	AuthPopupPaths []string
+	Disabled       bool
+	ModDisabled    bool
 	// AdBlock overrides the app ad blocking setting when non-nil.
 	AdBlock *bool
 	// ZoomPercent overrides the app zoom percentage when > 0 (25..500).
@@ -204,6 +207,98 @@ func (s Spec) InAppAllowed(rawURL string) bool {
 // host and effective port) or an explicitly configured HTTPS in-app host.
 func (s Spec) OriginAllowed(rawURL string) bool {
 	return NewOriginMatcher(s).OriginAllowed(rawURL)
+}
+
+// NormalizeInAppHosts trims, lowercases, and dedupes host entries, keeping
+// first-seen order.
+func NormalizeInAppHosts(hosts []string) []string {
+	out := make([]string, 0, len(hosts))
+	seen := make(map[string]struct{}, len(hosts))
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" {
+			continue
+		}
+		if _, dup := seen[h]; dup {
+			continue
+		}
+		seen[h] = struct{}{}
+		out = append(out, h)
+	}
+	return out
+}
+
+// NormalizeAuthPopupPaths trims, lowercases, and dedupes path words, keeping
+// first-seen order.
+func NormalizeAuthPopupPaths(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		p = strings.ToLower(strings.TrimSpace(p))
+		if p == "" {
+			continue
+		}
+		if _, dup := seen[p]; dup {
+			continue
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+	return out
+}
+
+// ValidateAuthPopupPaths rejects path words that carry URL syntax; each entry
+// is one path word such as "sso" or "oauth", never a full path or URL.
+func ValidateAuthPopupPaths(paths []string) error {
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.ContainsAny(p, "/?#:@ \t") {
+			return fmt.Errorf("auth_popup_paths entry %q must be a single path word without / ? # : @ or spaces", p)
+		}
+	}
+	return nil
+}
+
+// IsAuthPopupURL reports whether rawURL is an HTTPS URL whose path carries one
+// of the service's AuthPopupPaths words as a whole segment, or as an '_'/'-'
+// separated part of a segment, within the first two path segments. Whole-word
+// matching keeps /lesson from matching "sso" while /start_google_sso still
+// does; the segment cap keeps deep page paths such as /src/auth/x.go out.
+func (s Spec) IsAuthPopupURL(rawURL string) bool {
+	if len(s.AuthPopupPaths) == 0 {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	want := make(map[string]struct{}, len(s.AuthPopupPaths))
+	for _, p := range s.AuthPopupPaths {
+		if p = strings.ToLower(strings.TrimSpace(p)); p != "" {
+			want[p] = struct{}{}
+		}
+	}
+	depth := 0
+	for _, seg := range strings.Split(strings.ToLower(u.Path), "/") {
+		if seg == "" {
+			continue
+		}
+		if depth++; depth > 2 {
+			break
+		}
+		if _, ok := want[seg]; ok {
+			return true
+		}
+		for _, part := range strings.FieldsFunc(seg, func(r rune) bool { return r == '_' || r == '-' }) {
+			if _, ok := want[part]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func effectiveHostPort(u *url.URL) string {

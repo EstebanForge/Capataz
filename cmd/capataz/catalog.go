@@ -73,6 +73,9 @@ func (c *serviceCatalog) Update(e *serviceEntry, next services.Spec, globalAdblo
 	if err := services.ValidateAutoSuspend(next.AutoSuspendEnabled, next.AutoSuspendMinutes); err != nil {
 		return catalogEffects{}, err
 	}
+	if err := services.ValidateAuthPopupPaths(next.AuthPopupPaths); err != nil {
+		return catalogEffects{}, err
+	}
 	old := e.spec
 	list := c.runtime.Snapshot()
 	specs := make([]services.Spec, 0, len(list))
@@ -127,6 +130,9 @@ func (c *serviceCatalog) Add(spec services.Spec, globalAdblock bool) (*serviceEn
 		return nil, catalogEffects{}, err
 	}
 	if err := services.ValidateAutoSuspend(spec.AutoSuspendEnabled, spec.AutoSuspendMinutes); err != nil {
+		return nil, catalogEffects{}, err
+	}
+	if err := services.ValidateAuthPopupPaths(spec.AuthPopupPaths); err != nil {
 		return nil, catalogEffects{}, err
 	}
 	list := c.runtime.Snapshot()

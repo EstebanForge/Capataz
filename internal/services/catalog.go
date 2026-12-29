@@ -1,6 +1,9 @@
 package services
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 var placeholderRe = regexp.MustCompile(`\{\{([^{}]+)\}\}`)
 
@@ -127,10 +130,11 @@ func Catalog() []Spec {
 			InAppHosts: []string{"accounts.google.com", "workspace.google.com"},
 		},
 		{
-			ID:         "figma",
-			Name:       "Figma",
-			URL:        "https://www.figma.com/",
-			InAppHosts: []string{"figma.com", "*.figma.com", "accounts.google.com"},
+			ID:             "figma",
+			Name:           "Figma",
+			URL:            "https://www.figma.com/",
+			InAppHosts:     []string{"figma.com", "*.figma.com", "accounts.google.com"},
+			AuthPopupPaths: []string{"sso"},
 		},
 		{
 			ID:         "penpot",
@@ -160,6 +164,38 @@ func catalogSpec(id string) Spec {
 		}
 	}
 	return Spec{}
+}
+
+// presetFor returns the built-in preset for id, including legacy aliases and
+// second instances named "<preset>-N" (AllocID appends -N to later copies),
+// or the zero Spec when id names a custom service.
+func presetFor(id string) Spec {
+	if spec := catalogSpec(id); spec.ID != "" {
+		return spec
+	}
+	if legacy := legacySpec(id); legacy.ID != "" {
+		return legacy
+	}
+	if i := strings.LastIndexByte(id, '-'); i > 0 && allDigits(id[i+1:]) {
+		base := id[:i]
+		if spec := catalogSpec(base); spec.ID != "" {
+			return spec
+		}
+		return legacySpec(base)
+	}
+	return Spec{}
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func legacySpec(id string) Spec {

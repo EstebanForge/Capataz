@@ -8,7 +8,7 @@
   "properties": {
     "user_agent": {
       "type": "string",
-      "description": "Default User-Agent string reported by all service webviews unless overridden per service. When omitted or empty, Capataz uses the built-in Safari macOS user agent.",
+      "description": "Default User-Agent string reported by all service webviews unless overridden per service. When omitted or empty, Capataz uses the platform default: the built-in Safari macOS user agent on macOS and Linux, and the native Edge WebView2 user agent on Windows.",
       "examples": [
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15"
       ]

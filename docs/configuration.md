@@ -17,14 +17,13 @@ Missing files and missing fields use defaults. Icon fetches only connect to publ
 
 ```json
 {
-  "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Safari/605.1.15",
   "adblock": true
 }
 ```
 
 | Key | Values | Default |
 |---|---|---|
-| `user_agent` | string | Safari 27.3 user agent on all platforms (WebKitGTK apps stall with an X11+Safari hybrid) |
+| `user_agent` | string | Platform default: Safari 27.3 user agent on macOS and Linux (WebKitGTK apps stall with an X11+Safari hybrid); empty on Windows so Edge WebView2 keeps its native Chromium user agent and client hints |
 | `global_mods` | string array | `[]`. Mod IDs injected into every service as CSS/userscripts with `capataz.id` and `capataz.injectCSS` only |
 | `close_to_tray` | bool | `false`. Hide the window to the tray instead of quitting on close. On Linux the tray host is detected asynchronously; if none is present the window closes normally |
 | `idle_suspend_minutes` | integer | `0`. Minutes of background inactivity before non-audible services are auto-suspended; `0` disables; max `10080`. Suspended services stop notifications and unread updates until selected. On Windows pages suspend in place; on macOS and Linux Capataz saves page session state and unloads the idle WebView, then restores it when selected |
@@ -40,7 +39,9 @@ On Linux, WebKitGTK popups do not expose `window.opener`, so auth-host `window.o
 
 Custom or tenant-specific SSO hosts (for example Okta or Auth0 tenants, corporate ADFS, or separate MFA hosts) must be listed in the Service's `in_app_hosts`.
 
-Each listed `id` that matches a built-in Catalog preset inherits that preset's omitted fields (`name`, `url`, `in_app_hosts`, `user_agent`). An `id` that matches no preset loads as a custom service when `url` is set; a preset id without `url` cannot occur, and an unknown id without `url` is an error.
+An in-app `window.open` whose HTTPS path carries one of the Service's `auth_popup_paths` words (within the first two path segments, matched as a whole segment or an `_`/`-` part of one, so `sso` matches `/start_google_sso` but not `/lesson`) opens as a popup that keeps `window.opener` for `postMessage`, instead of loading in the Service view; on Linux, where popups do not expose `window.opener`, it still loads in the Service view. Presets set their own words (Figma `sso`); add others in the Service editor.
+
+Each listed `id` that matches a built-in Catalog preset inherits that preset's omitted fields (`name`, `url`, `in_app_hosts`, `auth_popup_paths`, `user_agent`). Second instances (`<preset>-2`, `<preset>-3`, ...) inherit the same preset. When Capataz saves, the `in_app_hosts` and `auth_popup_paths` lists are omitted if they still equal the preset, so later preset fixes reach existing configs; an explicit list replaces the preset's. A saved Bitbucket host list identical to the old default (`id.atlassian.com`, `auth.atlassian.com`) is treated as un-customized once and picks up the current preset hosts. An `id` that matches no preset loads as a custom service when `url` is set; a preset id without `url` cannot occur, and an unknown id without `url` is an error.
 
 ```json
 {
@@ -67,6 +68,8 @@ Each listed `id` that matches a built-in Catalog preset inherits that preset's o
 | `name` | Sidebar label |
 | `url` | Page URL, may contain `{{option}}` placeholders |
 | `user_agent` | Per-service user agent, wins over `config.json` |
+| `in_app_hosts` | Extra HTTPS hostnames (or `*.domain` wildcards) that stay inside the Service webview |
+| `auth_popup_paths` | Path words that mark an in-app `window.open` as an SSO/OAuth popup (for example `sso`, `oauth`) |
 | `options` | Template values such as Harvest `workspace` |
 | `adblock` | Per-service bool override of the app `adblock` setting |
 | `zoom_percent` | Per-service zoom percentage (`25`–`500`), wins over `config.json` |

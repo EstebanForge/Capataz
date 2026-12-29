@@ -325,6 +325,33 @@ func TestConfirmAddServiceAllocatesPresetIDs(t *testing.T) {
 	mustShow(t, tt.Texts(), "acme")
 }
 
+func TestConfirmAddServiceInheritsPresetAuthPopupPaths(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	app := newTestApp(t, alphaBeta()...)
+	tt := ui.NewTester(app.servicesPanel, 900, 700)
+	t.Cleanup(tt.Close)
+
+	app.panels.resetAddDialog()
+	app.panels.addOpen.Set(true)
+	tt.Advance(100 * time.Millisecond)
+	app.panels.addPreset.Set("figma")
+	tt.Advance(100 * time.Millisecond)
+	app.confirmAddService()
+	tt.Advance(100 * time.Millisecond)
+
+	figma := app.runtime.ByID("figma")
+	if figma == nil {
+		t.Fatalf("figma not added; list: %v", app.panels.svcList())
+	}
+	preset, ok := catalogPreset("figma")
+	if !ok {
+		t.Fatal("figma preset missing from catalog")
+	}
+	if !slices.Equal(figma.spec.AuthPopupPaths, preset.AuthPopupPaths) {
+		t.Errorf("figma auth_popup_paths = %v, want preset %v", figma.spec.AuthPopupPaths, preset.AuthPopupPaths)
+	}
+}
+
 func TestConfirmAddServiceRequiresPlaceholderOption(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	app := newTestApp(t, alphaBeta()...)
@@ -489,6 +516,29 @@ func TestSaveSelectedServicePersistsOptions(t *testing.T) {
 	}
 	if got := saved.ResolvedURL(); got != "https://acme.harvestapp.com/" {
 		t.Errorf("services.json resolved URL = %q, want https://acme.harvestapp.com/", got)
+	}
+}
+
+func TestSaveSelectedServiceRejectsInvalidAuthPopupPath(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "figma", Name: "Figma", URL: "https://www.figma.com/", AuthPopupPaths: []string{"sso"}})
+	app.panels.editAuthPopupPaths.Set("/sso")
+	app.saveSelectedService()
+
+	if got := app.status.Peek(); !strings.Contains(got, "Save failed") {
+		t.Fatalf("status = %q, want save failure", got)
+	}
+	if got := app.runtime.ByID("figma").spec.AuthPopupPaths; !slices.Equal(got, []string{"sso"}) {
+		t.Fatalf("auth_popup_paths mutated on rejected save: %v", got)
+	}
+}
+
+func TestSaveSelectedServicePersistsAuthPopupPaths(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "figma", Name: "Figma", URL: "https://www.figma.com/", AuthPopupPaths: []string{"sso"}})
+	app.panels.editAuthPopupPaths.Set("SSO, oauth")
+	app.saveSelectedService()
+
+	if got := app.runtime.ByID("figma").spec.AuthPopupPaths; !slices.Equal(got, []string{"sso", "oauth"}) {
+		t.Fatalf("auth_popup_paths = %v, want normalized [sso oauth]", got)
 	}
 }
 

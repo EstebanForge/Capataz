@@ -490,34 +490,51 @@ func TestDecideNavigationAuthChainHTTPDenied(t *testing.T) {
 
 func TestDecideNavigationInAppSSOPopup(t *testing.T) {
 	figma := services.Spec{
+		ID:             "figma",
+		URL:            "https://www.figma.com/",
+		InAppHosts:     []string{"figma.com", "*.figma.com", "accounts.google.com"},
+		AuthPopupPaths: []string{"sso"},
+	}
+	github := services.Spec{
+		ID:             "github",
+		URL:            "https://github.com/",
+		InAppHosts:     []string{"github.com"},
+		AuthPopupPaths: []string{"oauth", "auth"},
+	}
+	noPaths := services.Spec{
 		ID:         "figma",
 		URL:        "https://www.figma.com/",
 		InAppHosts: []string{"figma.com", "*.figma.com", "accounts.google.com"},
 	}
 
-	ssoReq := navigationRequest{
-		URL:              "https://www.figma.com/start_google_sso?origin=web",
-		UserInitiated:    true,
-		IsWindowOpen:     true,
-		CanOpenAuthPopup: true,
+	cases := []struct {
+		name     string
+		spec     services.Spec
+		url      string
+		canPopup bool
+		want     navigationAction
+	}{
+		{"figma sso popup", figma, "https://www.figma.com/start_google_sso?origin=web", true, navOpenPopup},
+		{"figma sso without popup support", figma, "https://www.figma.com/start_google_sso?origin=web", false, navLoadInPage},
+		{"figma hyphenated sso", figma, "https://www.figma.com/start-google-sso", true, navOpenPopup},
+		{"figma normal file", figma, "https://www.figma.com/file/abc123/Design", true, navLoadInPage},
+		{"figma lesson path is not sso", figma, "https://www.figma.com/file/x/Lesson-Plan", true, navLoadInPage},
+		{"figma associations path is not sso", figma, "https://www.figma.com/acme/associations", true, navLoadInPage},
+		{"figma without configured paths", noPaths, "https://www.figma.com/start_google_sso", true, navLoadInPage},
+		{"github oauth authorize", github, "https://github.com/login/oauth/authorize", true, navOpenPopup},
+		{"github bare auth segment", github, "https://github.com/auth", true, navOpenPopup},
+		{"github nested auth path stays in page", github, "https://github.com/acme/app/tree/main/src/auth/x.go", true, navLoadInPage},
+		{"off-list host with sso path stays external", figma, "https://evil.example/sso", true, navOpenExternal},
 	}
-	if got := decideNavigation(figma, nil, ssoReq); got != navOpenPopup {
-		t.Fatalf("figma start_google_sso with CanOpenAuthPopup=true = %s, want %s", got, navOpenPopup)
-	}
-
-	ssoNoPopup := ssoReq
-	ssoNoPopup.CanOpenAuthPopup = false
-	if got := decideNavigation(figma, nil, ssoNoPopup); got != navLoadInPage {
-		t.Fatalf("figma start_google_sso with CanOpenAuthPopup=false = %s, want %s", got, navLoadInPage)
-	}
-
-	normalReq := navigationRequest{
-		URL:              "https://www.figma.com/file/abc123/Design",
-		UserInitiated:    true,
-		IsWindowOpen:     true,
-		CanOpenAuthPopup: true,
-	}
-	if got := decideNavigation(figma, nil, normalReq); got != navLoadInPage {
-		t.Fatalf("figma normal file window.open = %s, want %s", got, navLoadInPage)
+	for _, tc := range cases {
+		req := navigationRequest{
+			URL:              tc.url,
+			UserInitiated:    true,
+			IsWindowOpen:     true,
+			CanOpenAuthPopup: tc.canPopup,
+		}
+		if got := decideNavigation(tc.spec, nil, req); got != tc.want {
+			t.Errorf("%s: decideNavigation(%s) = %s, want %s", tc.name, tc.url, got, tc.want)
+		}
 	}
 }

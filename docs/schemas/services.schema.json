@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/EstebanForge/Capataz/blob/main/docs/schemas/services.schema.json",
   "title": "Capataz Services Configuration",
-  "description": "Ordered list of service definitions stored in <UserConfigDir>/Capataz/services.json. The listed entries are the configured services; a missing file yields the built-in defaults (gmail, whatsapp, gmail-2, slack, asana-harvest, harvest). Listed ids that match a built-in Catalog preset inherit that preset's name, url, in_app_hosts, and user_agent for omitted fields; unknown ids define custom services when url is set.",
+  "description": "Ordered list of service definitions stored in <UserConfigDir>/Capataz/services.json. The listed entries are the configured services; a missing file yields the built-in defaults (gmail, whatsapp, gmail-2, slack, asana-harvest, harvest). Listed ids that match a built-in Catalog preset inherit that preset's name, url, in_app_hosts, auth_popup_paths, and user_agent for omitted fields; unknown ids define custom services when url is set.",
   "type": "object",
   "additionalProperties": false,
   "required": ["services"],
@@ -51,6 +51,16 @@
           "items": {
             "type": "string",
             "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "auth_popup_paths": {
+          "type": "array",
+          "description": "Path words that mark an in-app window.open as an SSO/OAuth popup instead of loading in the Service view. Each entry matches a whole path segment, or an '_'/'-' separated part of one, within the first two path segments (for example sso matches /start_google_sso but not /lesson). An explicit list replaces the preset's.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^/?#:@ \\t]+$"
           },
           "uniqueItems": true
         },

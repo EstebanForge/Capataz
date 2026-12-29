@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/EstebanForge/Capataz/internal/fsutil"
@@ -109,6 +110,26 @@ func (c AppConfig) EffectiveZoomFactor() float64 {
 	return float64(c.EffectiveZoomPercent()) / 100.0
 }
 
+// legacyPresetInAppHosts records earlier built-in in_app_hosts lists that
+// SaveTo wrote out verbatim before the preset grew more hosts. A saved list
+// identical to the old default was never customized, so the current preset
+// wins instead of pinning the stale list.
+var legacyPresetInAppHosts = map[string][]string{
+	"bitbucket": {"id.atlassian.com", "auth.atlassian.com"},
+}
+
+func isLegacyPresetInAppHosts(id string, hosts []string) bool {
+	preset := presetFor(id)
+	if preset.ID == "" {
+		return false
+	}
+	legacy, ok := legacyPresetInAppHosts[preset.ID]
+	if !ok {
+		return false
+	}
+	return slices.Equal(NormalizeInAppHosts(hosts), legacy)
+}
+
 type fileConfig struct {
 	Services []serviceOverride `json:"services"`
 }
@@ -120,6 +141,7 @@ type serviceOverride struct {
 	UserAgent          *string           `json:"user_agent,omitempty"`
 	Options            map[string]string `json:"options,omitempty"`
 	InAppHosts         *[]string         `json:"in_app_hosts,omitempty"`
+	AuthPopupPaths     *[]string         `json:"auth_popup_paths,omitempty"`
 	Enabled            *bool             `json:"enabled,omitempty"`
 	ModEnabled         *bool             `json:"mod_enabled,omitempty"`
 	AdBlock            *bool             `json:"adblock,omitempty"`
@@ -164,12 +186,6 @@ func LoadFrom(path string) ([]Spec, error) {
 		return Default(), fmt.Errorf("%s: %w", path, err)
 	}
 
-	catalog := Catalog()
-	byID := make(map[string]Spec, len(catalog))
-	for _, spec := range catalog {
-		byID[spec.ID] = spec
-	}
-
 	seen := make(map[string]struct{}, len(cfg.Services))
 	out := make([]Spec, 0, len(cfg.Services))
 
@@ -178,18 +194,16 @@ func LoadFrom(path string) ([]Spec, error) {
 		if id == "" {
 			return Default(), fmt.Errorf("%s: service entry missing id", path)
 		}
-		base, known := byID[id]
-		if !known {
-			if legacy := legacySpec(id); legacy.ID != "" {
-				base, known = legacy, true
-			}
-		}
+		base := presetFor(id)
+		known := base.ID != ""
 		if !known {
 			if strings.TrimSpace(o.URL) == "" {
 				return Default(), fmt.Errorf("%s: unknown service %q", path, id)
 			}
 			base = Spec{ID: id, Name: id}
 		}
+		// Second instances ("<preset>-N") keep their own id but inherit the base preset.
+		base.ID = id
 		if o.Name != "" {
 			base.Name = o.Name
 		}
@@ -209,10 +223,13 @@ func LoadFrom(path string) ([]Spec, error) {
 			}
 			base.Options = opts
 		}
-		if o.InAppHosts != nil {
+		if o.InAppHosts != nil && !isLegacyPresetInAppHosts(id, *o.InAppHosts) {
 			hosts := make([]string, len(*o.InAppHosts))
 			copy(hosts, *o.InAppHosts)
 			base.InAppHosts = hosts
+		}
+		if o.AuthPopupPaths != nil {
+			base.AuthPopupPaths = NormalizeAuthPopupPaths(*o.AuthPopupPaths)
 		}
 		if o.Enabled != nil {
 			base.Disabled = !*o.Enabled
@@ -240,6 +257,9 @@ func LoadFrom(path string) ([]Spec, error) {
 			return Default(), fmt.Errorf("%s: %s: %w", path, id, err)
 		}
 		if err := ValidateAutoSuspend(base.AutoSuspendEnabled, base.AutoSuspendMinutes); err != nil {
+			return Default(), fmt.Errorf("%s: %s: %w", path, id, err)
+		}
+		if err := ValidateAuthPopupPaths(base.AuthPopupPaths); err != nil {
 			return Default(), fmt.Errorf("%s: %s: %w", path, id, err)
 		}
 		if _, dup := seen[id]; dup {
@@ -272,16 +292,22 @@ func SaveTo(path string, specs []Spec) error {
 		enabled := !spec.Disabled
 		modEnabled := !spec.ModDisabled
 		ua := strings.TrimSpace(spec.UserAgent)
-		hosts := make([]string, len(spec.InAppHosts))
-		copy(hosts, spec.InAppHosts)
+		// Fields still equal to the preset stay out of services.json so later
+		// preset fixes reach existing users; only real overrides are pinned.
+		preset := presetFor(id)
 		o := serviceOverride{
 			ID:         id,
 			Name:       strings.TrimSpace(spec.Name),
 			URL:        strings.TrimSpace(spec.URL),
 			UserAgent:  &ua,
-			InAppHosts: &hosts,
 			Enabled:    &enabled,
 			ModEnabled: &modEnabled,
+		}
+		if hosts := NormalizeInAppHosts(spec.InAppHosts); !slices.Equal(hosts, NormalizeInAppHosts(preset.InAppHosts)) {
+			o.InAppHosts = &hosts
+		}
+		if paths := NormalizeAuthPopupPaths(spec.AuthPopupPaths); !slices.Equal(paths, NormalizeAuthPopupPaths(preset.AuthPopupPaths)) {
+			o.AuthPopupPaths = &paths
 		}
 		if len(spec.Options) > 0 {
 			o.Options = make(map[string]string, len(spec.Options))

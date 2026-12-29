@@ -152,20 +152,6 @@ func isTwoLetterAlpha(s string) bool {
 	return len(s) == 2 && s[0] >= 'a' && s[0] <= 'z' && s[1] >= 'a' && s[1] <= 'z'
 }
 
-func isInAppAuthPopupURL(rawURL string) bool {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || u.Scheme != "https" {
-		return false
-	}
-	p := strings.ToLower(u.Path)
-	for _, token := range []string{"sso", "/oauth", "/auth/", "/login", "/signin", "/sign_in"} {
-		if strings.Contains(p, token) {
-			return true
-		}
-	}
-	return false
-}
-
 // decideNavigation resolves one navigation request against the Service's
 // in-app hosts, common OAuth/SSO identity hosts, and its Mod's popup hosts.
 func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) navigationAction {
@@ -185,7 +171,7 @@ func decideNavigation(spec services.Spec, mod *mods.Mod, req navigationRequest) 
 		if mod != nil && mod.PopupAllowed(req.URL) {
 			return navOpenPopup
 		}
-		if isAuthURL(req.URL) || (req.inAppAllowed(spec) && isInAppAuthPopupURL(req.URL)) {
+		if isAuthURL(req.URL) || (req.inAppAllowed(spec) && spec.IsAuthPopupURL(req.URL)) {
 			if !req.CanOpenAuthPopup {
 				return navLoadInPage
 			}

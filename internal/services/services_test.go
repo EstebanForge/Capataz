@@ -1,8 +1,10 @@
 package services
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -536,5 +538,190 @@ func TestSpecMethodsReflectMutations(t *testing.T) {
 	}
 	if !spec.InAppAllowed("https://new.example/") {
 		t.Fatal("new origin should be allowed")
+	}
+}
+
+func TestSpecIsAuthPopupURL(t *testing.T) {
+	figma := Spec{AuthPopupPaths: []string{"sso"}}
+	cases := []struct {
+		name string
+		spec Spec
+		url  string
+		want bool
+	}{
+		{"underscore split", figma, "https://www.figma.com/start_google_sso?origin=web", true},
+		{"hyphen split", figma, "https://www.figma.com/start-google-sso", true},
+		{"whole segment", figma, "https://www.figma.com/sso", true},
+		{"case insensitive", figma, "https://www.figma.com/Start_Google_SSO", true},
+		{"lesson is not sso", figma, "https://www.figma.com/file/x/Lesson-Plan", false},
+		{"associations is not sso", figma, "https://www.figma.com/acme/associations", false},
+		{"normal file", figma, "https://www.figma.com/file/abc123/Design", false},
+		{"query only does not match", figma, "https://www.figma.com/?sso=1", false},
+		{"http rejected", figma, "http://www.figma.com/start_google_sso", false},
+		{"no configured paths", Spec{}, "https://www.figma.com/start_google_sso", false},
+		{"deep auth segment ignored", Spec{AuthPopupPaths: []string{"auth"}}, "https://github.com/acme/app/tree/main/src/auth/x.go", false},
+		{"second segment auth matches", Spec{AuthPopupPaths: []string{"auth"}}, "https://github.com/login/auth", true},
+	}
+	for _, tc := range cases {
+		if got := tc.spec.IsAuthPopupURL(tc.url); got != tc.want {
+			t.Errorf("%s: IsAuthPopupURL(%s) = %v, want %v", tc.name, tc.url, got, tc.want)
+		}
+	}
+}
+
+func TestNormalizeAndValidateAuthPopupPaths(t *testing.T) {
+	got := NormalizeAuthPopupPaths([]string{" SSO ", "oauth", "sso", ""})
+	if !slices.Equal(got, []string{"sso", "oauth"}) {
+		t.Fatalf("NormalizeAuthPopupPaths = %v, want [sso oauth]", got)
+	}
+	if err := ValidateAuthPopupPaths([]string{"sso", "oauth"}); err != nil {
+		t.Fatalf("valid paths rejected: %v", err)
+	}
+	for _, bad := range []string{"/auth/", "a/b", "sso?x", "a:b", "a b", "@x"} {
+		if err := ValidateAuthPopupPaths([]string{bad}); err == nil {
+			t.Errorf("ValidateAuthPopupPaths(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestLoadFromBitbucketLegacyInAppHostsMigrate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	legacy := `{"services":[{"id":"bitbucket","name":"Bitbucket","url":"https://bitbucket.org/","user_agent":"","in_app_hosts":["id.atlassian.com","auth.atlassian.com"],"enabled":true,"mod_enabled":true}]}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != 1 {
+		t.Fatalf("got %d specs, want 1", len(specs))
+	}
+	if want := catalogSpec("bitbucket").InAppHosts; !slices.Equal(specs[0].InAppHosts, want) {
+		t.Fatalf("in_app_hosts = %v, want migrated preset %v", specs[0].InAppHosts, want)
+	}
+}
+
+func TestLoadFromKeepsCustomizedBitbucketHosts(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	custom := `{"services":[{"id":"bitbucket","name":"Bitbucket","url":"https://bitbucket.org/","in_app_hosts":["id.atlassian.com","auth.atlassian.com","sso.example.com"]}]}`
+	if err := os.WriteFile(path, []byte(custom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if want := []string{"id.atlassian.com", "auth.atlassian.com", "sso.example.com"}; !slices.Equal(specs[0].InAppHosts, want) {
+		t.Fatalf("in_app_hosts = %v, want customized %v", specs[0].InAppHosts, want)
+	}
+}
+
+func TestSaveToOmitsPresetDefaultsAndPinsOverrides(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	figma := catalogSpec("figma")
+	if len(figma.AuthPopupPaths) == 0 {
+		t.Fatal("figma preset should define auth popup paths")
+	}
+	if err := SaveTo(path, []Spec{figma}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Services []map[string]any `json:"services"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"in_app_hosts", "auth_popup_paths"} {
+		if _, present := raw.Services[0][key]; present {
+			t.Errorf("%s should be omitted when equal to the preset, file: %s", key, data)
+		}
+	}
+	loaded, err := LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(loaded[0].InAppHosts, figma.InAppHosts) || !slices.Equal(loaded[0].AuthPopupPaths, figma.AuthPopupPaths) {
+		t.Fatalf("loaded preset fields = %v / %v, want inherited %v / %v", loaded[0].InAppHosts, loaded[0].AuthPopupPaths, figma.InAppHosts, figma.AuthPopupPaths)
+	}
+
+	custom := figma
+	custom.InAppHosts = []string{"figma.com"}
+	custom.AuthPopupPaths = nil
+	if err := SaveTo(path, []Spec{custom}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err = LoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"figma.com"}; !slices.Equal(loaded[0].InAppHosts, want) {
+		t.Fatalf("saved override hosts = %v, want %v", loaded[0].InAppHosts, want)
+	}
+	if len(loaded[0].AuthPopupPaths) != 0 {
+		t.Fatalf("cleared auth_popup_paths = %v, want empty", loaded[0].AuthPopupPaths)
+	}
+}
+
+func TestSecondInstanceInheritsPreset(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "services.json")
+	// A second Figma instance saved before auth_popup_paths existed, and a
+	// second Bitbucket instance saved with the old two-host default.
+	data := `{"services":[{"id":"figma-2","name":"Figma","url":"https://www.figma.com/","in_app_hosts":["figma.com","*.figma.com","accounts.google.com"]},{"id":"bitbucket-2","name":"Bitbucket","url":"https://bitbucket.org/","in_app_hosts":["id.atlassian.com","auth.atlassian.com"]}]}`
+	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	specs, err := LoadFrom(path)
+	if err != nil {
+		t.Fatalf("LoadFrom() error: %v", err)
+	}
+	if len(specs) != 2 {
+		t.Fatalf("got %d specs, want 2", len(specs))
+	}
+	if specs[0].ID != "figma-2" {
+		t.Fatalf("figma-2 id = %q", specs[0].ID)
+	}
+	if want := catalogSpec("figma").AuthPopupPaths; !slices.Equal(specs[0].AuthPopupPaths, want) {
+		t.Errorf("figma-2 auth_popup_paths = %v, want inherited %v", specs[0].AuthPopupPaths, want)
+	}
+	if want := catalogSpec("bitbucket").InAppHosts; !slices.Equal(specs[1].InAppHosts, want) {
+		t.Errorf("bitbucket-2 in_app_hosts = %v, want migrated %v", specs[1].InAppHosts, want)
+	}
+
+	// Saving the inherited second instance keeps preset-equal fields omitted.
+	if err := SaveTo(path, specs); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "auth_popup_paths") {
+		t.Errorf("figma-2 should not pin preset auth_popup_paths, file: %s", raw)
+	}
+}
+
+func TestCatalogBitbucketAuthHosts(t *testing.T) {
+	bb := catalogSpec("bitbucket")
+	for _, url := range []string{
+		"https://id.atlassian.com/login",
+		"https://auth.atlassian.com/authorize",
+		"https://acme.atlassian.net/jira",
+		"https://api.bitbucket.org/2.0/repositories",
+	} {
+		if !bb.InAppAllowed(url) {
+			t.Errorf("bitbucket InAppAllowed(%s) = false, want true", url)
+		}
+	}
+	if bb.InAppAllowed("https://atlassian.net.evil.example/") {
+		t.Error("bitbucket InAppAllowed allowed lookalike host")
 	}
 }

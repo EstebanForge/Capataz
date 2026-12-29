@@ -39,6 +39,22 @@ func TestCatalogUpdateRollsBackOnSaveFailure(t *testing.T) {
 	}
 }
 
+func TestCatalogRejectsInvalidAuthPopupPaths(t *testing.T) {
+	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/"})
+	entry := app.runtime.ByID("a")
+	next := entry.spec
+	next.AuthPopupPaths = []string{"/sso"}
+	if _, err := app.catalog.Update(entry, next, true); err == nil {
+		t.Fatal("expected Update to reject invalid auth_popup_paths")
+	}
+	if got := entry.spec.AuthPopupPaths; len(got) != 0 {
+		t.Fatalf("spec mutated on rejected update: %v", got)
+	}
+	if _, _, err := app.catalog.Add(services.Spec{ID: "b", Name: "B", URL: "https://b.example.com/", AuthPopupPaths: []string{"a/b"}}, true); err == nil {
+		t.Fatal("expected Add to reject invalid auth_popup_paths")
+	}
+}
+
 func TestCatalogUpdateEffectsAdblockAndReload(t *testing.T) {
 	app := newTestApp(t, services.Spec{ID: "a", Name: "A", URL: "https://a.example.com/", AdBlock: boolPtrTest(false)})
 	entry := app.runtime.ByID("a")

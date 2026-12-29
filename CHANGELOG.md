@@ -1,5 +1,13 @@
 # Changelog
 
+## 20261229.1
+
+- Windows: service webviews now use Edge WebView2's native User-Agent instead of the Safari user agent, so Google sign-in no longer shows "This browser or app may not be secure".
+- Bitbucket keeps Atlassian SSO hops (`*.atlassian.com`, `*.atlassian.net`, `*.bitbucket.org`) inside Capataz instead of opening the system browser.
+- In-app `window.open` SSO popups (such as Figma's Google sign-in) open as popups that keep `window.opener`, so sign-in completes and closes without leaving the service view blank. Each service has an editable `auth_popup_paths` list; the Figma preset seeds `sso`.
+- Preset `in_app_hosts` and `auth_popup_paths` updates now reach existing configs: lists equal to the preset are no longer pinned in `services.json`, a saved Bitbucket list matching the old default picks up the new hosts, and second instances (`<preset>-2`, ...) inherit their preset.
+- Settings shows "System default (WebView2)" in blank User-Agent fields on Windows.
+
 ## 20261228.4
 
 - Keep every navigation inside an in-app popup, and open `window.open` from a popup as another in-app popup, so account and OAuth flows no longer jump to the OS browser.

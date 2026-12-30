@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -149,8 +150,24 @@ func (a *capatazApp) setupMenu() {
 		}},
 		{Role: mygo.RoleWindowMenu},
 	})
+	if runtime.GOOS == "darwin" {
+		retargetPasteAndMatchStyle(menu)
+	}
 	mygo.App.SetMenu(menu)
 	a.refreshMenuLabels()
+}
+
+// retargetPasteAndMatchStyle gives Paste and Match Style the Chrome chord on
+// macOS: WKWebView leaves Cmd+Shift+V unbound, and the role's native
+// Option+Shift+Cmd+V is the only key the default Edit menu offers.
+func retargetPasteAndMatchStyle(menu *mygo.Menu) {
+	for _, top := range menu.Items() {
+		for _, item := range top.Submenu {
+			if item.Role == mygo.RolePasteAndMatchStyle {
+				item.SetAccelerator("Cmd+Shift+V")
+			}
+		}
+	}
 }
 
 func (a *capatazApp) registerShortcuts() {

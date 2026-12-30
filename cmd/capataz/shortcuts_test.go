@@ -4,10 +4,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/EstebanForge/Capataz/internal/services"
 )
+
+func TestRetargetPasteAndMatchStyle(t *testing.T) {
+	menu := mygo.NewMenu([]*mygo.MenuItem{{
+		Label: "Edit",
+		Submenu: []*mygo.MenuItem{
+			{Role: mygo.RolePaste},
+			{Role: mygo.RolePasteAndMatchStyle},
+		},
+	}})
+	retargetPasteAndMatchStyle(menu)
+
+	found, pasteOK := false, false
+	for _, top := range menu.Items() {
+		for _, item := range top.Submenu {
+			switch item.Role {
+			case mygo.RolePasteAndMatchStyle:
+				found = true
+				if item.Accelerator != "Cmd+Shift+V" {
+					t.Fatalf("pasteAndMatchStyle accelerator = %q, want Cmd+Shift+V", item.Accelerator)
+				}
+			case mygo.RolePaste:
+				pasteOK = item.Accelerator == "CmdOrCtrl+V"
+			}
+		}
+	}
+	if !found {
+		t.Fatal("edit menu has no pasteAndMatchStyle item")
+	}
+	if !pasteOK {
+		t.Fatal("paste accelerator changed")
+	}
+}
 
 func TestVisibleServiceAtSkipsDisabled(t *testing.T) {
 	app := newTestApp(t,

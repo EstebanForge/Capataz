@@ -1,5 +1,9 @@
 # Changelog
 
+## 20261230.1
+
+- macOS: Paste and Match Style now uses Cmd+Shift+V in the Edit menu, matching Chrome and other apps; WebKit leaves Cmd+Shift+V unbound, so the shortcut did nothing in services.
+
 ## 20261229.1
 
 - Windows: service webviews now use Edge WebView2's native User-Agent instead of the Safari user agent, so Google sign-in no longer shows "This browser or app may not be secure".

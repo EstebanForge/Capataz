@@ -1,6 +1,6 @@
 # Changelog
 
-## 20261230.1
+## 20261230.2
 
 - macOS: Paste and Match Style now uses Cmd+Shift+V in the Edit menu, matching Chrome and other apps; WebKit leaves Cmd+Shift+V unbound, so the shortcut did nothing in services.
 

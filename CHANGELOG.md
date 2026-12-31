@@ -1,5 +1,12 @@
 # Changelog
 
+## 20261231.2
+
+- Added cross-platform system notification support for web services (such as WhatsApp, Gmail, and Slack) by bridging `window.Notification`, `ServiceWorkerRegistration.showNotification`, and notification permission queries to native desktop notifications.
+- Clicking a service notification brings Capataz to the front, activates that service, and dispatches the page `click` handler when the originating page is still active.
+- Notification tags deduplicate updates, `close()` dismisses the underlying notification, Linux escapes Pango markup characters, and each service is rate-limited to 20 notifications per minute.
+- Normalized service origins (lowercase scheme/host, default ports stripped) so the bridge matches consistently.
+
 ## 20261231.1
 
 - Linux: pages now use WebKitGTK's DMA-BUF renderer on Wayland desktops with a Mesa GPU, and with NVIDIA's driver when WebKitGTK 6.0 is 2.54.3 or newer. Drawing on the CPU made typing and scrolling in services crawl. X11, containers, WSL, virtual machines, software GL and older NVIDIA stacks keep the renderer off, and `WEBKIT_DISABLE_DMABUF_RENDERER=0|1` still overrides the choice.

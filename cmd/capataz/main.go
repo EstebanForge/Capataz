@@ -700,6 +700,7 @@ func serviceOrigin(rawURL string) string {
 
 func main() {
 	mygo.App.SetName("Capataz")
+	setDMABUFRenderer()
 	mygo.Use(updater.Plugin)
 	specs, cfgErr := services.Load()
 	if cfgErr != nil {

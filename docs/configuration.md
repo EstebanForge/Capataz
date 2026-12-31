@@ -31,6 +31,8 @@ Missing files and missing fields use defaults. Icon fetches only connect to publ
 | `adblock` | bool | `true`. Block ads and trackers using EasyList, EasyPrivacy, and Peter Lowe's list |
 | `adblock_disabled_lists` | string array | `[]`. Filter list IDs to skip: `easylist`, `easyprivacy`, `peterlowes` |
 
+On Linux, pages draw with WebKitGTK's DMA-BUF renderer on a Wayland desktop with a Mesa GPU, and with NVIDIA's driver when WebKitGTK 6.0 is 2.54.3 or newer. It stays off on X11, in containers, WSL, virtual machines, with software GL, and on NVIDIA with an older WebKitGTK, which is slower but never shows a blank window. Set `WEBKIT_DISABLE_DMABUF_RENDERER=1` to force CPU drawing, or `=0` to force the renderer, regardless of that choice.
+
 ## Per-service config
 
 `services.json` is the sole source of truth for which services are configured: every listed entry becomes a service on the Rail, and removing an entry removes that service. When the file is missing, Capataz starts with the built-in defaults: `gmail`, `whatsapp`, `gmail-2`, `slack`, `asana-harvest`, and `harvest`.

@@ -76,6 +76,7 @@ type capatazApp struct {
 	trayHost        *ui.Signal[trayHostState]
 	trayProbeCancel context.CancelFunc
 	bridge          *mods.Bridge
+	notifications   *webNotificationHub
 	appCfg          services.AppConfig
 	runtime         *serviceRuntime
 	catalog         *serviceCatalog
@@ -139,6 +140,11 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 			app.syncTrayProbe()
 		},
 		OnUnreadChanged: app.updateTraySummary,
+		OnUnloaded: func(serviceID string) {
+			if app.notifications != nil {
+				app.notifications.clearService(serviceID)
+			}
+		},
 		OnNavigated: func() {
 			app.navigated.Update(func(n int) int { return n + 1 })
 		},
@@ -151,6 +157,7 @@ func newCapatazApp(specs []services.Spec, cfg services.AppConfig) *capatazApp {
 			}
 		},
 	})
+	app.notifications = newWebNotificationHub(app)
 	app.catalog = newServiceCatalog(app.runtime)
 	app.panels = newPanelState(app.runtime.Snapshot(), cfg, app.runtime.RailEntries())
 	app.switcher = newSwitcherState()
@@ -691,11 +698,23 @@ func loadedRowKey(r *serviceRuntime, e *serviceEntry) string {
 }
 
 func serviceOrigin(rawURL string) string {
-	u, err := neturl.Parse(rawURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	u, err := neturl.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme == "" || u.Hostname() == "" {
 		return ""
 	}
-	return u.Scheme + "://" + u.Host
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port
+	}
+	return scheme + "://" + host
 }
 
 func main() {

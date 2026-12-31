@@ -88,6 +88,7 @@ type runtimeDeps struct {
 	OnActivated      func()
 	OnUnreadChanged  func()
 	OnNavigated      func()
+	OnUnloaded       func(serviceID string)
 	OpenExternal     func(string)
 	ParentWindow     func() *mygo.Window
 	CanLoad          func() bool
@@ -332,6 +333,9 @@ func (r *serviceRuntime) EnsureLoaded(e *serviceEntry) {
 	preload := ""
 	if runtime.GOOS != "darwin" {
 		preload = quickSwitchPreload
+	}
+	if origin != "" && permissionGrantedWith(e.originMatcher(), origin, []mygo.Permission{mygo.PermissionNotifications}) {
+		preload += "\n" + buildNotificationPreload(origin)
 	}
 	var mod *mods.Mod
 	if !e.spec.ModDisabled {
@@ -748,6 +752,9 @@ func (r *serviceRuntime) Unload(e *serviceEntry) {
 			b.UnregisterPage(page)
 		}
 	}
+	if r.deps.OnUnloaded != nil {
+		r.deps.OnUnloaded(e.spec.ID)
+	}
 	r.markUnloaded(e)
 	r.mu.Lock()
 	e.sessionState = nil
@@ -1039,6 +1046,9 @@ func (r *serviceRuntime) hibernate(e *serviceEntry, view serviceView) bool {
 		if page != nil {
 			b.UnregisterPage(page)
 		}
+	}
+	if r.deps.OnUnloaded != nil {
+		r.deps.OnUnloaded(e.spec.ID)
 	}
 	r.markUnloaded(e)
 	e.pid.Set(0)
@@ -1415,6 +1425,20 @@ func (r *serviceRuntime) View(e *serviceEntry) serviceView {
 		return nil
 	}
 	return e.view
+}
+
+func (r *serviceRuntime) EntryForPage(page *mygo.Page) *serviceEntry {
+	if page == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, e := range r.entries {
+		if e != nil && e.view != nil && e.view.Page() == page {
+			return e
+		}
+	}
+	return nil
 }
 
 func (r *serviceRuntime) ViewKey(e *serviceEntry) uint64 {

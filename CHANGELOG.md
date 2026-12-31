@@ -1,5 +1,9 @@
 # Changelog
 
+## 20261231.1
+
+- Linux: pages now use WebKitGTK's DMA-BUF renderer on Wayland desktops with a Mesa GPU, and with NVIDIA's driver when WebKitGTK 6.0 is 2.54.3 or newer. Drawing on the CPU made typing and scrolling in services crawl. X11, containers, WSL, virtual machines, software GL and older NVIDIA stacks keep the renderer off, and `WEBKIT_DISABLE_DMABUF_RENDERER=0|1` still overrides the choice.
+
 ## 20261230.2
 
 - macOS: Paste and Match Style now uses Cmd+Shift+V in the Edit menu, matching Chrome and other apps; WebKit leaves Cmd+Shift+V unbound, so the shortcut did nothing in services.
